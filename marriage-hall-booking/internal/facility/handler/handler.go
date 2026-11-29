@@ -92,10 +92,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("PUT /api/v1/facilities/{id}/faqs/{childId}", owner(h.updateFaq))
 	mux.Handle("DELETE /api/v1/facilities/{id}/faqs/{childId}", owner(h.deleteFaq))
 	mux.HandleFunc("GET /api/v1/amenities", h.listAmenities)
-	mux.HandleFunc("GET /api/v1/halls", h.listHalls)
 	mux.HandleFunc("GET /api/v1/hotels", h.listHotels)
-	mux.Handle("GET /api/v1/hotels/{id}", detail)
-	mux.Handle("GET /api/v1/halls/{id}", detail)
 
 	// Owner-only writes.
 	mux.Handle("POST /api/v1/facilities", owner(h.create))
@@ -602,7 +599,6 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) list(w http.ResponseWriter, r *http.Request)       { h.listWithType(w, r, "") }
-func (h *Handler) listHalls(w http.ResponseWriter, r *http.Request)  { h.listWithType(w, r, TypeHall) }
 func (h *Handler) listHotels(w http.ResponseWriter, r *http.Request) { h.listWithType(w, r, TypeHotel) }
 
 func (h *Handler) listVenues(w http.ResponseWriter, r *http.Request) {
