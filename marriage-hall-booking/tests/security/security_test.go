@@ -67,7 +67,6 @@ func TestProtectedRoutesRejectAnonymous(t *testing.T) {
 	for _, route := range []struct {
 		method, path string
 	}{
-		{"GET", "/api/v1/auth/me"},
 		{"GET", "/api/v1/users/me"},
 		{"PUT", "/api/v1/users/me"},
 		{"DELETE", "/api/v1/users/me"},
@@ -260,7 +259,7 @@ func TestBlockTogglesAndEndsSessions(t *testing.T) {
 	}
 	json.Unmarshal(r.Data, &auth)
 
-	if code, _ := do(t, "GET", "/api/v1/auth/me", auth.AccessToken, nil); code != 200 {
+	if code, _ := do(t, "GET", "/api/v1/users/me", auth.AccessToken, nil); code != 200 {
 		t.Fatalf("a fresh token should work, got %d", code)
 	}
 
@@ -268,7 +267,7 @@ func TestBlockTogglesAndEndsSessions(t *testing.T) {
 	if code, _ := do(t, "POST", "/api/v1/admin/block", adminAuth.AccessToken, block); code != 200 {
 		t.Fatalf("block failed: %d", code)
 	}
-	if code, _ := do(t, "GET", "/api/v1/auth/me", auth.AccessToken, nil); code != 401 {
+	if code, _ := do(t, "GET", "/api/v1/users/me", auth.AccessToken, nil); code != 401 {
 		t.Errorf("a blocked user's access token still works (got %d)", code)
 	}
 	if code, _ := do(t, "POST", "/api/v1/auth/login", "",

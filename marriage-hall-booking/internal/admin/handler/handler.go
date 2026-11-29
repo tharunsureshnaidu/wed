@@ -85,7 +85,6 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/admin/facilities", admin(h.listFacilities))
 	mux.Handle("POST /api/v1/admin/facilities/{id}/approve", admin(h.approveFacility))
 	mux.Handle("POST /api/v1/admin/fraud-reports", admin(h.createFraudReport))
-	mux.Handle("POST /api/v1/admin/fraud-reports/{reportId}/resolve", admin(h.resolveFraudReport))
 }
 
 func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
@@ -764,33 +763,4 @@ func (h *Handler) createFraudReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.OK(w, "Fraud report created", map[string]string{"id": id})
-}
-
-func (h *Handler) resolveFraudReport(w http.ResponseWriter, r *http.Request) {
-	reportID := r.PathValue("reportId")
-	if !httpx.ValidUUID(reportID) {
-		response.Error(w, http.StatusBadRequest, "Invalid report id", "VALIDATION_ERROR")
-		return
-	}
-	status := r.URL.Query().Get("status")
-	switch status {
-	case "RESOLVED_CLEARED", "RESOLVED_ACTIONED":
-	default:
-		response.Error(w, http.StatusBadRequest,
-			"status must be RESOLVED_CLEARED or RESOLVED_ACTIONED", "VALIDATION_ERROR")
-		return
-	}
-	tag, err := h.db.Exec(r.Context(),
-		`UPDATE fraud_reports SET status = $2, resolution_note = $3,
-		    updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
-		reportID, status, r.URL.Query().Get("note"))
-	if err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	if tag.RowsAffected() == 0 {
-		response.Error(w, http.StatusNotFound, "Report not found", "REPORT_NOT_FOUND")
-		return
-	}
-	response.OK(w, "Fraud report resolved", nil)
 }

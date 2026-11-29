@@ -41,7 +41,6 @@ func (h *Handler) Register(mux *http.ServeMux) {
 
 	authed := middleware.RequireAuth(h.signer)
 	mux.Handle("POST /api/v1/auth/logout/all-devices", authed(http.HandlerFunc(h.logoutAll)))
-	mux.Handle("GET /api/v1/auth/me", authed(http.HandlerFunc(h.me)))
 }
 
 // --- request bodies, field names identical to the Java DTOs ---
@@ -335,16 +334,6 @@ func (h *Handler) resetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.OK(w, "Password reset successfully", nil)
-}
-
-func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
-	userID, _ := middleware.UserID(r.Context())
-	v, err := h.svc.Me(r.Context(), userID)
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	response.OK(w, "User retrieved successfully", v)
 }
 
 // --- helpers ---

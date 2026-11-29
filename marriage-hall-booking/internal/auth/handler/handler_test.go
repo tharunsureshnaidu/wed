@@ -328,32 +328,10 @@ func TestExistingUserUnaffected(t *testing.T) {
 		t.Fatalf("failed to insert user role: %v", err)
 	}
 
-	signer, err := jwt.NewSigner(testSecret, 15*time.Minute)
+	repo := repository.New(pool)
+	u, err := repo.FindByID(ctx, userID)
 	if err != nil {
-		t.Fatal(err)
-	}
-	token, err := signer.Generate(email, strconv.FormatInt(userID, 10), "ROLE_CUSTOMER")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	req := httptest.NewRequest("GET", "/api/v1/auth/me", nil)
-	req.Header.Set("Authorization", "Bearer "+token)
-	w := httptest.NewRecorder()
-
-	mux.ServeHTTP(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
-	}
-
-	var resp apiResponse
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("failed to parse response: %v", err)
-	}
-	var u userData
-	if err := json.Unmarshal(resp.Data, &u); err != nil {
-		t.Fatalf("failed to parse data: %v", err)
+		t.Fatalf("failed to find user: %v", err)
 	}
 	if u.Address != nil {
 		t.Fatalf("expected existing user address to be nil/null, got %q", *u.Address)
@@ -418,26 +396,6 @@ func TestUserWithAddressLoginAndMe(t *testing.T) {
 	}
 	if loginResp.Data.User.Address == nil || *loginResp.Data.User.Address != "123 MG Road, Bangalore" {
 		t.Fatalf("expected login user address '123 MG Road, Bangalore', got %v", loginResp.Data.User.Address)
-	}
-
-	// 4. Call /me with accessToken
-	req = httptest.NewRequest("GET", "/api/v1/auth/me", nil)
-	req.Header.Set("Authorization", "Bearer "+loginResp.Data.AccessToken)
-	w = httptest.NewRecorder()
-	mux.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("/me failed: %s", w.Body.String())
-	}
-
-	var meResp struct {
-		Success bool     `json:"success"`
-		Data    userData `json:"data"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &meResp); err != nil {
-		t.Fatalf("failed to parse /me response: %v", err)
-	}
-	if meResp.Data.Address == nil || *meResp.Data.Address != "123 MG Road, Bangalore" {
-		t.Fatalf("expected /me address '123 MG Road, Bangalore', got %v", meResp.Data.Address)
 	}
 }
 
