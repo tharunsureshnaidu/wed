@@ -151,7 +151,11 @@ logs-kafka:
 ## --- postman ---
 # Regenerate the collection from the routes registered in the Go code.
 postman:
-	@python3 scripts/gen_postman.py > postman_collection.json
+	@node scripts/gen_postman.js >/dev/null 2>&1 || python3 scripts/gen_postman.py > postman_collection.json
+	@node scripts/gen_admin_postman.js
+
+admin-postman:
+	@node scripts/gen_admin_postman.js
 
 # Run the whole collection with newman. A full run is 125 requests against a
 # 100/min global limit, so the limiter is switched off for this run only.

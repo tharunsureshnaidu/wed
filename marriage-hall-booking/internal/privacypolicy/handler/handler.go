@@ -48,16 +48,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 
 	mux.Handle("GET /api/admin/privacy-policy", admin(h.getAll))
 
-	mux.Handle("GET /api/admin/privacy-policy/{id}", admin(h.getByID))
-	mux.Handle("GET /api/v1/admin/privacy-policy/{id}", admin(h.getByID))
-
 	mux.Handle("PUT /api/admin/privacy-policy/{id}", admin(h.update))
-
-	mux.Handle("PATCH /api/admin/privacy-policy/{id}/activate", admin(h.activate))
-	mux.Handle("PATCH /api/v1/admin/privacy-policy/{id}/activate", admin(h.activate))
-
-	mux.Handle("PATCH /api/admin/privacy-policy/{id}/deactivate", admin(h.deactivate))
-	mux.Handle("PATCH /api/v1/admin/privacy-policy/{id}/deactivate", admin(h.deactivate))
 
 	// Public User / Mobile API — NO TOKEN REQUIRED
 	mux.HandleFunc("GET /api/privacy-policy", h.getActive)

@@ -263,7 +263,7 @@ func TestBlockTogglesAndEndsSessions(t *testing.T) {
 		t.Fatalf("a fresh token should work, got %d", code)
 	}
 
-	block := map[string]any{"userId": auth.User.ID, "type": "user"}
+	block := map[string]any{"userId": auth.User.ID, "type": "user", "action": "BLOCK"}
 	if code, _ := do(t, "POST", "/api/v1/admin/block", adminAuth.AccessToken, block); code != 200 {
 		t.Fatalf("block failed: %d", code)
 	}
@@ -275,8 +275,9 @@ func TestBlockTogglesAndEndsSessions(t *testing.T) {
 		t.Error("a blocked user can still log in")
 	}
 
-	// The same call again unblocks: Java's /block is a toggle.
-	if code, _ := do(t, "POST", "/api/v1/admin/block", adminAuth.AccessToken, block); code != 200 {
+	// Unblock the user explicitly.
+	unblock := map[string]any{"userId": auth.User.ID, "type": "user", "action": "UNBLOCK"}
+	if code, _ := do(t, "POST", "/api/v1/admin/block", adminAuth.AccessToken, unblock); code != 200 {
 		t.Fatalf("unblock failed: %d", code)
 	}
 	if code, _ := do(t, "POST", "/api/v1/auth/login", "",

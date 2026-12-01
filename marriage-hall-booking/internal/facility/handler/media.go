@@ -31,8 +31,6 @@ func (h *Handler) RegisterMedia(mux *http.ServeMux) {
 	}
 	mux.Handle("POST /api/v1/facilities/{id}/images", owner(h.addImage))
 	mux.Handle("DELETE /api/v1/facilities/{id}/images/{childId}", owner(h.deleteImage))
-	mux.Handle("PUT /api/v1/facilities/{id}/images/{childId}/cover", owner(h.setCover))
-	mux.Handle("PUT /api/v1/facilities/{id}/images/reorder", owner(h.reorderImages))
 	mux.Handle("POST /api/v1/facilities/{id}/block", owner(h.block))
 	mux.Handle("POST /api/v1/facilities/{id}/unblock", owner(h.unblock))
 }
