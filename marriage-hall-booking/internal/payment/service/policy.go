@@ -22,7 +22,7 @@ type Policy struct {
 
 func DefaultPolicy() Policy {
 	return Policy{
-		AdvancePercent:             50,
+		AdvancePercent:             25,
 		MinAdvanceAmount:           0,
 		MaxAdvanceAmount:           0,
 		BalanceDueHoursBeforeEvent: 72,

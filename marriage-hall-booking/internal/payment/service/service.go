@@ -421,8 +421,8 @@ func (s *Service) HandleWebhook(ctx context.Context, raw []byte, p WebhookPayloa
 		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE bookings SET paid_amount = paid_amount + $2,
-			    status = CASE WHEN $3 AND paid_amount + $2 >= total_amount THEN 'CONFIRMED' ELSE status END,
-			    expires_at = CASE WHEN $3 AND paid_amount + $2 >= total_amount THEN NULL ELSE expires_at END,
+			    status = CASE WHEN $3 AND (paid_amount + $2) >= ROUND(total_amount * 0.25, 2) THEN 'CONFIRMED' ELSE status END,
+			    expires_at = CASE WHEN $3 AND (paid_amount + $2) >= ROUND(total_amount * 0.25, 2) THEN NULL ELSE expires_at END,
 			    updated_at = CURRENT_TIMESTAMP
 			 WHERE id = $1`, bookingID, amount, live); err != nil {
 			return err

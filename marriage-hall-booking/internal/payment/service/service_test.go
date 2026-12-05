@@ -66,15 +66,18 @@ func TestService_DefaultPolicyFallback(t *testing.T) {
 
 	svc := New(nil, nil, "")
 	p := svc.Policy()
-	if p.AdvancePercent != 50 {
-		t.Fatalf("expected default advance percent 50, got %.2f", p.AdvancePercent)
+	if p.AdvancePercent != 25 {
+		t.Fatalf("expected default advance percent 25, got %.2f", p.AdvancePercent)
+	}
+	if due := svc.ComputeDueAmount(10000, 0); due != 2500 {
+		t.Fatalf("expected 25%% advance due 2500, got %.2f", due)
 	}
 
 	resolved, err := svc.ResolvePolicy(context.Background(), "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if resolved.AdvancePercent != 50 {
-		t.Fatalf("expected resolved advance percent 50, got %.2f", resolved.AdvancePercent)
+	if resolved.AdvancePercent != 25 {
+		t.Fatalf("expected resolved advance percent 25, got %.2f", resolved.AdvancePercent)
 	}
 }
