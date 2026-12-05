@@ -2,9 +2,12 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -455,15 +458,55 @@ func (h *Handler) deleteVideo(w http.ResponseWriter, r *http.Request) {
 	h.deleteMedia(w, r, "facility_videos")
 }
 
-func (h *Handler) block(w http.ResponseWriter, r *http.Request) {
-	h.setStatus(w, r, "BLOCKED", "<> 'BLOCKED'")
+type blockFacilityReq struct {
+	Action string `json:"action"`
 }
 
-// unblock is admin-only. It used to set APPROVED for the owner too, so a vendor
-// could publish a PENDING or REJECTED listing, or undo an admin block, in one
-// call. An owner pause and an admin block are the same BLOCKED status today.
-// ponytail: owner self-unpause needs a facilities.blocked_by column to tell the
-// two apart; add it (and let the owner unblock their own pause) when asked.
+func (h *Handler) block(w http.ResponseWriter, r *http.Request) {
+	facilityID, ok := h.requireOwner(w, r)
+	if !ok {
+		return
+	}
+
+	var req blockFacilityReq
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			response.Error(w, http.StatusBadRequest, "Invalid JSON body", "VALIDATION_ERROR")
+			return
+		}
+	}
+
+	action := strings.ToUpper(strings.TrimSpace(req.Action))
+	switch action {
+	case "BLOCK":
+		h.setStatusForID(w, r, facilityID, "BLOCKED", "<> 'BLOCKED'")
+		return
+	case "UNBLOCK":
+		h.setStatusForID(w, r, facilityID, "APPROVED", "= 'BLOCKED'")
+		return
+	case "":
+		var status string
+		err := h.repo.Pool().QueryRow(r.Context(),
+			`UPDATE facilities
+			    SET status = CASE WHEN status = 'BLOCKED' THEN 'APPROVED' ELSE 'BLOCKED' END,
+			        updated_at = CURRENT_TIMESTAMP
+			  WHERE id = $1 AND is_deleted = FALSE
+			  RETURNING status`, facilityID).Scan(&status)
+		if errors.Is(err, pgx.ErrNoRows) {
+			response.Error(w, http.StatusNotFound, "Facility not found", "FACILITY_NOT_FOUND")
+			return
+		}
+		if err != nil {
+			httpx.Fail(w, err)
+			return
+		}
+		response.OK(w, "Facility "+status, map[string]any{"id": facilityID, "status": status})
+	default:
+		response.Error(w, http.StatusBadRequest, "action must be BLOCK or UNBLOCK", "VALIDATION_ERROR")
+	}
+}
+
+// unblock is admin-only.
 func (h *Handler) unblock(w http.ResponseWriter, r *http.Request) {
 	if !middleware.HasRole(r.Context(), domain.RoleAdmin) {
 		response.Error(w, http.StatusForbidden,
@@ -481,6 +524,10 @@ func (h *Handler) setStatus(w http.ResponseWriter, r *http.Request, status, from
 	if !ok {
 		return
 	}
+	h.setStatusForID(w, r, facilityID, status, from)
+}
+
+func (h *Handler) setStatusForID(w http.ResponseWriter, r *http.Request, facilityID, status, from string) {
 	tag, err := h.repo.Pool().Exec(r.Context(),
 		`UPDATE facilities SET status = $2, updated_at = CURRENT_TIMESTAMP
 		 WHERE id = $1 AND is_deleted = FALSE AND COALESCE(status, 'APPROVED') `+from,
