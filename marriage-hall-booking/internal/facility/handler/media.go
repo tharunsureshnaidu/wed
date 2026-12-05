@@ -482,9 +482,18 @@ func (h *Handler) block(w http.ResponseWriter, r *http.Request) {
 		h.setStatusForID(w, r, facilityID, "BLOCKED", "<> 'BLOCKED'")
 		return
 	case "UNBLOCK":
+		if !middleware.HasRole(r.Context(), domain.RoleAdmin) {
+			response.Error(w, http.StatusForbidden,
+				"Only an admin can unblock a listing", "UNBLOCK_ADMIN_ONLY")
+			return
+		}
 		h.setStatusForID(w, r, facilityID, "APPROVED", "= 'BLOCKED'")
 		return
 	case "":
+		if !middleware.HasRole(r.Context(), domain.RoleAdmin) {
+			h.setStatusForID(w, r, facilityID, "BLOCKED", "<> 'BLOCKED'")
+			return
+		}
 		var status string
 		err := h.repo.Pool().QueryRow(r.Context(),
 			`UPDATE facilities

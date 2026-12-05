@@ -27,6 +27,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	auth := middleware.RequireAuth(h.signer)
 	get := func(p string, fn http.HandlerFunc) { mux.Handle(p, auth(fn)) }
 
+	get("GET /api/v1/users/me", h.get)
 	get("GET /api/v1/users/me/dashboard", h.dashboard)
 	get("PUT /api/v1/users/me", h.update)
 	get("DELETE /api/v1/users/me", h.delete)
