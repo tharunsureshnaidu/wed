@@ -46,20 +46,16 @@ func (h *Handler) Register(mux *http.ServeMux) {
 			middleware.RequireRole(domain.RoleAdmin, domain.RoleSuperAdmin))
 	}
 
-	// Public API — Unauthenticated submission
-	mux.HandleFunc("POST /api/v1/contact-us", h.create)
-	mux.HandleFunc("POST /api/contact-us", h.create)
+	for _, prefix := range []string{"/api/v1", "/api"} {
+		// Public API — Unauthenticated submission
+		mux.HandleFunc("POST "+prefix+"/contact-us", h.create)
 
-	// Admin APIs — ROLE_ADMIN and ROLE_SUPER_ADMIN only
-	mux.Handle("GET /api/v1/contact-us", admin(h.list))
-	mux.Handle("GET /api/v1/contact-us/{id}", admin(h.getByID))
-	mux.Handle("DELETE /api/v1/contact-us/{id}", admin(h.delete))
-
-	// Unversioned aliases for admin endpoints
-	mux.Handle("GET /api/contact-us", admin(h.list))
-	mux.Handle("GET /api/contact-us/{id}", admin(h.getByID))
-	mux.Handle("PUT /api/contact-us/{id}", admin(h.update))
-	mux.Handle("DELETE /api/contact-us/{id}", admin(h.delete))
+		// Admin APIs — ROLE_ADMIN and ROLE_SUPER_ADMIN only
+		mux.Handle("GET "+prefix+"/contact-us", admin(h.list))
+		mux.Handle("GET "+prefix+"/contact-us/{id}", admin(h.getByID))
+		mux.Handle("PUT "+prefix+"/contact-us/{id}", admin(h.update))
+		mux.Handle("DELETE "+prefix+"/contact-us/{id}", admin(h.delete))
+	}
 }
 
 // create processes public contact form submissions.
