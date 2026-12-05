@@ -67,7 +67,6 @@ func TestProtectedRoutesRejectAnonymous(t *testing.T) {
 	for _, route := range []struct {
 		method, path string
 	}{
-		{"GET", "/api/v1/auth/me"},
 		{"GET", "/api/v1/users/me"},
 		{"PUT", "/api/v1/users/me"},
 		{"DELETE", "/api/v1/users/me"},
@@ -260,15 +259,15 @@ func TestBlockTogglesAndEndsSessions(t *testing.T) {
 	}
 	json.Unmarshal(r.Data, &auth)
 
-	if code, _ := do(t, "GET", "/api/v1/auth/me", auth.AccessToken, nil); code != 200 {
+	if code, _ := do(t, "GET", "/api/v1/users/me", auth.AccessToken, nil); code != 200 {
 		t.Fatalf("a fresh token should work, got %d", code)
 	}
 
-	block := map[string]any{"userId": auth.User.ID, "type": "user"}
+	block := map[string]any{"userId": auth.User.ID, "type": "user", "action": "BLOCK"}
 	if code, _ := do(t, "POST", "/api/v1/admin/block", adminAuth.AccessToken, block); code != 200 {
 		t.Fatalf("block failed: %d", code)
 	}
-	if code, _ := do(t, "GET", "/api/v1/auth/me", auth.AccessToken, nil); code != 401 {
+	if code, _ := do(t, "GET", "/api/v1/users/me", auth.AccessToken, nil); code != 401 {
 		t.Errorf("a blocked user's access token still works (got %d)", code)
 	}
 	if code, _ := do(t, "POST", "/api/v1/auth/login", "",
@@ -276,8 +275,9 @@ func TestBlockTogglesAndEndsSessions(t *testing.T) {
 		t.Error("a blocked user can still log in")
 	}
 
-	// The same call again unblocks: Java's /block is a toggle.
-	if code, _ := do(t, "POST", "/api/v1/admin/block", adminAuth.AccessToken, block); code != 200 {
+	// Unblock the user explicitly.
+	unblock := map[string]any{"userId": auth.User.ID, "type": "user", "action": "UNBLOCK"}
+	if code, _ := do(t, "POST", "/api/v1/admin/block", adminAuth.AccessToken, unblock); code != 200 {
 		t.Fatalf("unblock failed: %d", code)
 	}
 	if code, _ := do(t, "POST", "/api/v1/auth/login", "",

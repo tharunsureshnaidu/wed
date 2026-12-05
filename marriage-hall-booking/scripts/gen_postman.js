@@ -131,6 +131,9 @@ const BODIES = {
     identifier: "{{customerEmail}}",
     password: "SecurePass@123",
   },
+  "POST /api/v1/auth/google": {
+    idToken: "{{googleIdToken}}",
+  },
   "POST /api/v1/auth/otp/resend": {
     target: "{{customerEmail}}",
     otpType: "EMAIL_VERIFICATION",
@@ -765,6 +768,7 @@ const NO_AUTH = new Set([
   "POST /api/v1/auth/register/verify-email",
   "POST /api/v1/auth/register/verify-phone",
   "POST /api/v1/auth/login",
+  "POST /api/v1/auth/google",
   "POST /api/v1/auth/otp/resend",
   "POST /api/v1/auth/refresh",
   "POST /api/v1/auth/login/refresh",
@@ -932,6 +936,7 @@ const REQUEST_ORDER = [
   "POST /api/v1/auth/register/verify-phone",
   "POST /api/v1/auth/otp/resend",
   "POST /api/v1/auth/login",
+  "POST /api/v1/auth/google",
   "GET /api/v1/auth/me",
   "POST /api/v1/auth/refresh",
   "POST /api/v1/auth/login/refresh",
@@ -1132,6 +1137,7 @@ const NAMES = {
   "POST /api/v1/auth/register/verify-phone": "Verify phone OTP",
   "POST /api/v1/auth/otp/resend": "Resend OTP",
   "POST /api/v1/auth/login": "Login",
+  "POST /api/v1/auth/google": "Google Login",
   "GET /api/v1/auth/me": "Me (from token)",
   "POST /api/v1/auth/refresh": "Refresh token",
   "POST /api/v1/auth/login/refresh": "Refresh token (alias)",
@@ -1359,6 +1365,15 @@ if (list.length > 0 && list[0].id) {
   "POST /api/v1/facilities/{id}/cancellation-policies": `const d = pm.response.json().data;
 if (d) pm.collectionVariables.set("cancellationId", d.id);`,
   "POST /api/v1/auth/login": `const d = pm.response.json().data;
+if (d) {
+  pm.collectionVariables.set("accessToken", d.accessToken);
+  pm.environment.set("accessToken", d.accessToken);
+  pm.collectionVariables.set("refreshToken", d.refreshToken);
+  pm.environment.set("refreshToken", d.refreshToken);
+  pm.collectionVariables.set("userId", d.user.id);
+  pm.environment.set("userId", d.user.id);
+}`,
+  "POST /api/v1/auth/google": `const d = pm.response.json().data;
 if (d) {
   pm.collectionVariables.set("accessToken", d.accessToken);
   pm.environment.set("accessToken", d.accessToken);
@@ -2215,12 +2230,6 @@ if (d) {
           "image",
           "Upload image (multipart file)",
           "Uploads image file directly to server storage / S3.",
-        ],
-        [
-          "video",
-          "video",
-          "Upload video (multipart file)",
-          "Uploads video file directly to server storage / S3.",
         ],
       ]) {
         const p = `/api/v1/facilities/{id}/${suffix}s`;

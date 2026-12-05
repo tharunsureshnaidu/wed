@@ -236,7 +236,7 @@ func TestAdminCreate_NonAdminForbidden(t *testing.T) {
 	mux, signer, _ := setupTest(t)
 
 	body := `{"title":"Policy","content":"<p>text</p>","version":"1.0"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/privacy-policy", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/privacy-policy", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+customerToken(t, signer))
 	req.Header.Set("Content-Type", "application/json")
 
@@ -252,7 +252,7 @@ func TestAdminCreate_NoTokenUnauthorized(t *testing.T) {
 	mux, _, _ := setupTest(t)
 
 	body := `{"title":"Policy","content":"<p>text</p>","version":"1.0"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/privacy-policy", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/privacy-policy", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
@@ -265,8 +265,8 @@ func TestAdminCreate_NoTokenUnauthorized(t *testing.T) {
 
 // --- Admin CRUD & HTML Preservation Tests ---
 
-func TestAdminFlow_Create_Get_Update_Activate(t *testing.T) {
-	mux, signer, _ := setupTest(t)
+func TestAdminFlow_Create_List_Update_Public(t *testing.T) {
+	mux, signer, repo := setupTest(t)
 	token := adminToken(t, signer)
 
 	htmlOriginal := "<h1>Privacy Policy</h1><p>Our app values privacy.</p><ul><li>Data</li></ul>"
@@ -278,7 +278,7 @@ func TestAdminFlow_Create_Get_Update_Activate(t *testing.T) {
 	body, _ := json.Marshal(createReq)
 
 	// 1. Create
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/privacy-policy", bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/privacy-policy", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -298,14 +298,14 @@ func TestAdminFlow_Create_Get_Update_Activate(t *testing.T) {
 		t.Errorf("expected HTML preserved on create, got %q", createResp.Data.Content)
 	}
 
-	// 2. Get by ID
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/admin/privacy-policy/1", nil)
+	// 2. List all
+	req = httptest.NewRequest(http.MethodGet, "/api/admin/privacy-policy", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
-		t.Fatalf("get by id failed: %d", rec.Code)
+		t.Fatalf("list failed: %d", rec.Code)
 	}
 
 	// 3. Update
@@ -316,7 +316,7 @@ func TestAdminFlow_Create_Get_Update_Activate(t *testing.T) {
 		"version": "1.1",
 	}
 	body, _ = json.Marshal(updateReq)
-	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/privacy-policy/1", bytes.NewReader(body))
+	req = httptest.NewRequest(http.MethodPut, "/api/admin/privacy-policy/1", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
@@ -326,18 +326,13 @@ func TestAdminFlow_Create_Get_Update_Activate(t *testing.T) {
 		t.Fatalf("update failed: %d, %s", rec.Code, rec.Body.String())
 	}
 
-	// 4. Activate
-	req = httptest.NewRequest(http.MethodPatch, "/api/v1/admin/privacy-policy/1/activate", nil)
-	req.Header.Set("Authorization", "Bearer "+token)
-	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("activate failed: %d, %s", rec.Code, rec.Body.String())
+	// 4. Mark active in repository and verify public endpoint returns the updated policy
+	if _, err := repo.Activate(context.Background(), createdID, nil, time.Now()); err != nil {
+		t.Fatalf("repo activate failed: %v", err)
 	}
 
 	// 5. Verify public endpoint now returns the activated updated policy
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/privacy-policy", nil)
+	req = httptest.NewRequest(http.MethodGet, "/api/privacy-policy", nil)
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 

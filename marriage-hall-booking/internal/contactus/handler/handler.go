@@ -53,7 +53,6 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	// Admin APIs — ROLE_ADMIN and ROLE_SUPER_ADMIN only
 	mux.Handle("GET /api/v1/contact-us", admin(h.list))
 	mux.Handle("GET /api/v1/contact-us/{id}", admin(h.getByID))
-	mux.Handle("PUT /api/v1/contact-us/{id}", admin(h.update))
 	mux.Handle("DELETE /api/v1/contact-us/{id}", admin(h.delete))
 
 	// Unversioned aliases for admin endpoints
