@@ -458,6 +458,7 @@ const BODIES = {
     guestPhone: "{{customerPhone}}",
   },
   "POST /api/v1/payments/create": { bookingId: "{{bookingId}}" },
+  "POST /api/v1/payments/create-order": { bookingId: "{{bookingId}}" },
   "POST /api/v1/payments/webhook": {
     eventId: "evt-001",
     orderId: "{{gatewayOrderId}}",
@@ -1013,6 +1014,8 @@ const REQUEST_ORDER = [
   "POST /api/v1/bookings/{id}/cancel",
 
   "POST /api/v1/payments/create",
+  "POST /api/v1/payments/create-order",
+  "GET /api/v1/payments/verify/{orderId}",
   "POST /api/v1/payments/webhook",
   "POST /api/v1/refunds/{paymentId}",
 
@@ -1241,6 +1244,8 @@ const NAMES = {
   "PATCH /api/v1/admin/reviews/{id}/reject": "Admin: reject review",
   "DELETE /api/v1/admin/reviews/{id}": "Admin: delete review",
   "POST /api/v1/payments/create": "Create payment",
+  "POST /api/v1/payments/create-order": "Create Cashfree order (SDK session)",
+  "GET /api/v1/payments/verify/{orderId}": "Verify Cashfree order status",
   "POST /api/v1/payments/webhook": "Gateway webhook (HMAC signed)",
   "POST /api/v1/refunds/{paymentId}": "Refund payment",
 
@@ -1493,6 +1498,11 @@ if (d) {
 if (d) {
   pm.collectionVariables.set("paymentId", d.id);
   pm.collectionVariables.set("gatewayOrderId", d.gatewayOrderId);
+}`,
+  "POST /api/v1/payments/create-order": `const d = pm.response.json().data;
+if (d) {
+  pm.collectionVariables.set("paymentId", d.id);
+  pm.collectionVariables.set("gatewayOrderId", d.order_id || d.gatewayOrderId);
 }`,
   "POST /api/v1/quotes/request": `const d = pm.response.json().data;
 if (d) pm.collectionVariables.set("quoteId", d.id);`,
@@ -1780,6 +1790,9 @@ function collectRoutes() {
     // served, but a second refresh in the run only adds a chance to replay a
     // rotated token, which revokes every session.
     "POST /api/v1/auth/login/refresh",
+    // Unversioned mobile convenience aliases for /api/v1/payments/create-order and /verify/{orderId}
+    "POST /api/payments/create-order",
+    "GET /api/payments/verify/{orderId}",
   ]);
 
   function walk(dir) {

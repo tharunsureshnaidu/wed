@@ -27,6 +27,8 @@ func New(svc *service.Service, signer *jwt.Signer) *Handler {
 func (h *Handler) Register(mux *http.ServeMux) {
 	auth := middleware.RequireAuth(h.signer)
 	mux.Handle("POST /api/v1/payments/create", auth(http.HandlerFunc(h.create)))
+	mux.Handle("POST /api/v1/payments/create-order", auth(http.HandlerFunc(h.createOrder)))
+	mux.Handle("POST /api/payments/create-order", auth(http.HandlerFunc(h.createOrder)))
 
 	// The webhook is called by the gateway, not a logged-in user, so it is
 	// authenticated by HMAC signature instead of a JWT.
@@ -39,10 +41,42 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/payments", auth(http.HandlerFunc(h.list)))
 	mux.Handle("GET /api/v1/payments/{paymentId}", auth(http.HandlerFunc(h.get)))
 	mux.Handle("POST /api/v1/payments/{paymentId}/sync", auth(http.HandlerFunc(h.sync)))
+	mux.Handle("GET /api/v1/payments/verify/{orderId}", auth(http.HandlerFunc(h.verifyOrder)))
+	mux.Handle("GET /api/payments/verify/{orderId}", auth(http.HandlerFunc(h.verifyOrder)))
 }
 
 type createReq struct {
-	BookingID string `json:"bookingId"`
+	BookingID      string `json:"bookingId"`
+	BookingIDSnake string `json:"booking_id"`
+}
+
+func (r createReq) bookingID() string {
+	if strings.TrimSpace(r.BookingID) != "" {
+		return strings.TrimSpace(r.BookingID)
+	}
+	return strings.TrimSpace(r.BookingIDSnake)
+}
+
+type paymentOrderResponse struct {
+	*service.Payment
+	OrderID          string `json:"order_id"`
+	PaymentSessionID string `json:"payment_session_id"`
+	Environment      string `json:"environment"`
+	IsPaid           bool   `json:"is_paid"`
+}
+
+func toOrderResponse(p *service.Payment, env string) paymentOrderResponse {
+	orderID := ""
+	if p.GatewayOrderID != nil {
+		orderID = *p.GatewayOrderID
+	}
+	return paymentOrderResponse{
+		Payment:          p,
+		OrderID:          orderID,
+		PaymentSessionID: p.PaymentSessionID,
+		Environment:      env,
+		IsPaid:           p.Status == "SUCCESS",
+	}
 }
 
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
@@ -50,17 +84,37 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &req) {
 		return
 	}
-	if !httpx.ValidUUID(req.BookingID) {
+	bookingID := req.bookingID()
+	if !httpx.ValidUUID(bookingID) {
 		response.Error(w, http.StatusBadRequest, "A valid bookingId is required", "VALIDATION_ERROR")
 		return
 	}
 	userID, _ := middleware.UserID(r.Context())
-	p, err := h.svc.Create(r.Context(), userID, req.BookingID)
+	p, err := h.svc.Create(r.Context(), userID, bookingID)
 	if err != nil {
 		httpx.Fail(w, err)
 		return
 	}
 	response.OK(w, "Payment created successfully", p)
+}
+
+func (h *Handler) createOrder(w http.ResponseWriter, r *http.Request) {
+	var req createReq
+	if !httpx.Decode(w, r, &req) {
+		return
+	}
+	bookingID := req.bookingID()
+	if !httpx.ValidUUID(bookingID) {
+		response.Error(w, http.StatusBadRequest, "A valid bookingId is required", "VALIDATION_ERROR")
+		return
+	}
+	userID, _ := middleware.UserID(r.Context())
+	p, err := h.svc.Create(r.Context(), userID, bookingID)
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	response.OK(w, "Payment order created successfully", toOrderResponse(p, h.svc.Environment()))
 }
 
 func normalizeWebhookPayload(body []byte) (service.WebhookPayload, error) {
@@ -248,4 +302,20 @@ func (h *Handler) sync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.OK(w, "Payment status synchronized", payment)
+}
+
+func (h *Handler) verifyOrder(w http.ResponseWriter, r *http.Request) {
+	orderID := strings.TrimSpace(r.PathValue("orderId"))
+	if orderID == "" {
+		response.Error(w, http.StatusBadRequest, "A valid orderId is required", "VALIDATION_ERROR")
+		return
+	}
+	userID, _ := middleware.UserID(r.Context())
+	isAdmin := middleware.HasRole(r.Context(), domain.RoleAdmin) || middleware.HasRole(r.Context(), domain.RoleSuperAdmin)
+	payment, err := h.svc.SyncByOrderOrPaymentID(r.Context(), orderID, userID, isAdmin)
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	response.OK(w, "Payment verified successfully", toOrderResponse(payment, h.svc.Environment()))
 }

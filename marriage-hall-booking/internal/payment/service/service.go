@@ -39,6 +39,24 @@ func (s *Service) SetCashfreeClient(provider PaymentProvider) {
 	s.provider = provider
 }
 
+func (s *Service) isMock() bool {
+	if s == nil || s.provider == nil {
+		return true
+	}
+	_, ok := s.provider.(*MockPaymentProvider)
+	return ok
+}
+
+func (s *Service) Environment() string {
+	if s == nil || s.provider == nil {
+		return "SANDBOX"
+	}
+	if envProvider, ok := s.provider.(interface{ Environment() string }); ok {
+		return envProvider.Environment()
+	}
+	return "SANDBOX"
+}
+
 func (s *Service) SetPolicy(policy Policy) {
 	s.policy = policy.normalized()
 }
@@ -236,7 +254,7 @@ func (s *Service) Create(ctx context.Context, userID int64, bookingID string) (*
 	if err := tx.QueryRow(ctx,
 		`SELECT `+ret+` FROM payments WHERE booking_id = $1 AND status = 'PENDING' ORDER BY created_at DESC LIMIT 1`, bookingID,
 	).Scan(dest...); err == nil {
-		if strings.TrimSpace(p.PaymentSessionID) != "" {
+		if strings.TrimSpace(p.PaymentSessionID) != "" && (p.Gateway != "MOCK" || s.isMock()) {
 			return &p, tx.Commit(ctx)
 		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -716,4 +734,28 @@ func (s *Service) Sync(ctx context.Context, paymentID string, userID int64, isAd
 		}
 	}
 	return s.GetForUser(ctx, paymentID, userID, isAdmin)
+}
+
+// SyncByOrderOrPaymentID verifies payment status directly with Cashfree using either
+// the Cashfree order_id (gateway_order_id) or the internal payment UUID.
+func (s *Service) SyncByOrderOrPaymentID(ctx context.Context, orderOrPaymentID string, userID int64, isAdmin bool) (*Payment, error) {
+	id := strings.TrimSpace(orderOrPaymentID)
+	if id == "" {
+		return nil, apperr.BadRequest("VALIDATION_ERROR", "orderId is required")
+	}
+	var paymentID string
+	query := `SELECT id FROM payments WHERE (id::text = $1 OR gateway_order_id = $1)`
+	args := []any{id}
+	if !isAdmin {
+		query += ` AND user_id = $2`
+		args = append(args, userID)
+	}
+	query += ` ORDER BY created_at DESC LIMIT 1`
+	if err := s.db.QueryRow(ctx, query, args...).Scan(&paymentID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apperr.BadRequest("PAYMENT_NOT_FOUND", "Payment order not found")
+		}
+		return nil, err
+	}
+	return s.Sync(ctx, paymentID, userID, isAdmin)
 }

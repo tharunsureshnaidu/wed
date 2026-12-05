@@ -62,6 +62,13 @@ type CashfreeClient struct {
 	httpClient      *http.Client
 }
 
+func (c *CashfreeClient) Environment() string {
+	if c != nil && strings.Contains(c.checkoutBaseURL, "payments.cashfree.com") {
+		return "PRODUCTION"
+	}
+	return "SANDBOX"
+}
+
 func NewCashfreeClient(env, apiKey, apiSecret, webhookSecret, baseURL, publicBaseURL string) *CashfreeClient {
 	env = strings.TrimSpace(env)
 	apiKey = strings.TrimSpace(apiKey)
@@ -257,7 +264,12 @@ func (c *CashfreeClient) GetOrderStatus(ctx context.Context, orderID string) (*P
 		return nil, err
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("cashfree status error: %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		cleanBody := strings.TrimSpace(string(body))
+		if resp.StatusCode == http.StatusUnauthorized {
+			return nil, apperr.BadGateway("PAYMENT_GATEWAY_AUTH_FAILED",
+				"Cashfree authentication failed while verifying order status")
+		}
+		return nil, apperr.BadGateway("PAYMENT_GATEWAY_ERROR", fmt.Sprintf("Cashfree status error (%d): %s", resp.StatusCode, cleanBody))
 	}
 
 	var out struct {
