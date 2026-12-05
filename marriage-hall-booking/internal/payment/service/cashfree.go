@@ -63,7 +63,28 @@ type CashfreeClient struct {
 }
 
 func NewCashfreeClient(env, apiKey, apiSecret, webhookSecret, baseURL, publicBaseURL string) *CashfreeClient {
-	if strings.TrimSpace(baseURL) == "" {
+	env = strings.TrimSpace(env)
+	apiKey = strings.TrimSpace(apiKey)
+	apiSecret = strings.TrimSpace(apiSecret)
+	webhookSecret = strings.TrimSpace(webhookSecret)
+	baseURL = strings.TrimSpace(baseURL)
+
+	isSandboxKey := strings.HasPrefix(strings.ToUpper(apiKey), "TEST") || strings.HasPrefix(strings.ToLower(apiSecret), "cfsk_ma_test_")
+	isProdKey := strings.HasPrefix(strings.ToLower(apiSecret), "cfsk_ma_prod_")
+
+	if isSandboxKey {
+		env = "sandbox"
+		if baseURL == "" || strings.Contains(baseURL, "api.cashfree.com") {
+			baseURL = "https://sandbox.cashfree.com"
+		}
+	} else if isProdKey {
+		env = "production"
+		if baseURL == "" || strings.Contains(baseURL, "sandbox.cashfree.com") {
+			baseURL = "https://api.cashfree.com"
+		}
+	}
+
+	if baseURL == "" {
 		if strings.EqualFold(env, "production") {
 			baseURL = "https://api.cashfree.com"
 		} else {
@@ -71,16 +92,16 @@ func NewCashfreeClient(env, apiKey, apiSecret, webhookSecret, baseURL, publicBas
 		}
 	}
 	checkoutBaseURL := "https://payments.cashfree.com"
-	if strings.EqualFold(strings.TrimSpace(env), "production") {
+	if strings.EqualFold(env, "production") {
 		checkoutBaseURL = "https://payments.cashfree.com"
 	} else {
 		checkoutBaseURL = "https://sandbox.cashfree.com"
 	}
 	return &CashfreeClient{
 		baseURL:         strings.TrimRight(baseURL, "/"),
-		apiKey:          strings.TrimSpace(apiKey),
-		apiSecret:       strings.TrimSpace(apiSecret),
-		webhookSecret:   strings.TrimSpace(webhookSecret),
+		apiKey:          apiKey,
+		apiSecret:       apiSecret,
+		webhookSecret:   webhookSecret,
 		publicBaseURL:   strings.TrimRight(strings.TrimSpace(publicBaseURL), "/"),
 		checkoutBaseURL: checkoutBaseURL,
 		httpClient:      &http.Client{Timeout: 15 * time.Second},

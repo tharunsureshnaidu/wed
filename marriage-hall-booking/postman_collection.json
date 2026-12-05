@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Marriage Hall & Hotel Booking Platform API",
-    "description": "Comprehensive API testing collection (276 endpoints) for Marriage Hall & Hotel Booking.\n\nIncludes complete coverage for Authentication, Public Catalog, Side-by-side Compare, Bookings, Payments, Quotes, Reviews, Help Center, Admin Moderation, and Push Notifications.",
+    "description": "Comprehensive API testing collection (277 endpoints) for Marriage Hall & Hotel Booking.\n\nIncludes complete coverage for Authentication, Public Catalog, Side-by-side Compare, Bookings, Payments, Quotes, Reviews, Help Center, Admin Moderation, and Push Notifications.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "event": [
@@ -185,7 +185,7 @@
       "description": "Liveness check. No auth, no setup - run it first to confirm the API is up."
     },
     {
-      "name": "Auth (11)",
+      "name": "Auth (12)",
       "item": [
         {
           "name": "Register (customer)",
@@ -921,6 +921,65 @@
                   "language": "json"
                 }
               }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 201) {",
+                  "    pm.test(\"201 carries a Location header\", function () {",
+                  "        pm.expect(pm.response.headers.get(\"Location\")).to.be.a(\"string\").and.not.empty;",
+                  "    });",
+                  "}",
+                  "const ct = pm.response.headers.get(\"Content-Type\") || \"\";",
+                  "if (ct.indexOf(\"text/html\") !== -1) {",
+                  "    pm.test(\"renders a page\", function () {",
+                  "        pm.expect(pm.response.text()).to.include(\"<html\");",
+                  "    });",
+                  "} else {",
+                  "    pm.test(\"returns the ApiResponse envelope\", function () {",
+                  "        const b = pm.response.json();",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "        pm.expect(b).to.have.property(\"message\");",
+                  "        pm.expect(b).to.have.property(\"timestamp\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "POST Auth Google",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/google",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "google"
+              ]
+            },
+            "description": "## POST /api/v1/auth/google\n- **Module:** Auth\n- **Authentication:** Customer / Authenticated User Bearer JWT (`Authorization: Bearer {{accessToken}}`)\n\n### 🧪 Testing Notes:\n- Pre-configured with collection variables like `{{baseUrl}}`, `{{accessToken}}`, `{{ownerToken}}`, `{{adminToken}}`.\n- Automated test scripts verify HTTP 200/201 and valid JSON response envelope.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
             }
           },
           "response": [],
@@ -9387,9 +9446,19 @@
                 "value": "application/json"
               },
               {
+                "key": "x-webhook-signature",
+                "value": "{{webhookSignature}}",
+                "description": "Cashfree Base64 HMAC-SHA256 signature"
+              },
+              {
+                "key": "x-webhook-timestamp",
+                "value": "{{webhookTimestamp}}",
+                "description": "Webhook timestamp"
+              },
+              {
                 "key": "X-Signature",
                 "value": "{{webhookSignature}}",
-                "description": "HMAC-SHA256 of raw body, keyed with PAYMENT_WEBHOOK_SECRET"
+                "description": "HMAC-SHA256 hex or base64 of raw body, keyed with PAYMENT_WEBHOOK_SECRET"
               }
             ],
             "url": {
@@ -9420,6 +9489,34 @@
           },
           "response": [],
           "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Compute HMAC-SHA256 signature automatically for webhook testing",
+                  "const secret = pm.environment.get('CASHFREE_WEBHOOK_SECRET') ||",
+                  "               pm.collectionVariables.get('PAYMENT_WEBHOOK_SECRET') ||",
+                  "               pm.environment.get('PAYMENT_WEBHOOK_SECRET') ||",
+                  "               'mock-cashfree-secret';",
+                  "const timestamp = Math.floor(Date.now() / 1000).toString();",
+                  "const body = pm.request.body.raw || '';",
+                  "",
+                  "// For Cashfree: Base64(HMAC-SHA256(timestamp + body, secret))",
+                  "let sig = '';",
+                  "if (secret === 'mock-cashfree-secret' || !secret) {",
+                  "    sig = 'mock-valid-signature';",
+                  "} else {",
+                  "    const hash = CryptoJS.HmacSHA256(timestamp + body, secret);",
+                  "    sig = CryptoJS.enc.Base64.stringify(hash);",
+                  "}",
+                  "",
+                  "pm.variables.set('webhookTimestamp', timestamp);",
+                  "pm.variables.set('webhookSignature', sig);",
+                  "console.log('Automated Webhook Signature computed:', sig);"
+                ]
+              }
+            },
             {
               "listen": "test",
               "script": {

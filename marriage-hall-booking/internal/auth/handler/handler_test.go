@@ -463,3 +463,93 @@ func TestRegisterReqAddressShapes(t *testing.T) {
 		t.Fatalf("null: %+v %v", none, err)
 	}
 }
+
+type mockGoogleVerifier struct {
+	verifyFunc func(ctx context.Context, idToken string) (*service.GoogleClaims, error)
+}
+
+func (m *mockGoogleVerifier) Verify(ctx context.Context, idToken string) (*service.GoogleClaims, error) {
+	return m.verifyFunc(ctx, idToken)
+}
+
+func TestGoogleLoginHandler(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("set TEST_DATABASE_URL to run")
+	}
+	ctx := context.Background()
+	pool, err := database.New(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	repo := repository.New(pool)
+	signer, err := jwt.NewSigner(testSecret, 15*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otp := service.NewOtpService(repo, false)
+	tokens := service.NewTokenService(repo, signer, 7*24*time.Hour, nil)
+	svc := service.NewAuthService(repo, otp, tokens, "http://localhost:3000/reset-password")
+
+	h := New(svc, signer)
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	t.Run("missing idToken returns 400", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/auth/google", strings.NewReader(`{}`)))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d", rec.Code)
+		}
+	})
+
+	t.Run("valid google login returns 200 and tokens", func(t *testing.T) {
+		email := strings.ToLower(t.Name()) + "@handler.local"
+		pool.Exec(ctx, `DELETE FROM users WHERE email = $1`, email)
+		t.Cleanup(func() {
+			pool.Exec(ctx, `DELETE FROM users WHERE email = $1`, email)
+		})
+
+		svc.SetGoogleVerifier(&mockGoogleVerifier{
+			verifyFunc: func(ctx context.Context, idToken string) (*service.GoogleClaims, error) {
+				return &service.GoogleClaims{
+					Subject:       "sub_handler_test_123",
+					Email:         email,
+					EmailVerified: true,
+					Name:          "Handler Google User",
+				}, nil
+			},
+		})
+
+		body, _ := json.Marshal(map[string]string{"idToken": "valid_token_xyz"})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/auth/google", bytes.NewReader(body)))
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		var resp struct {
+			Success bool `json:"success"`
+			Data    struct {
+				AccessToken  string `json:"accessToken"`
+				RefreshToken string `json:"refreshToken"`
+				User         struct {
+					FullName string `json:"fullName"`
+					Email    string `json:"email"`
+				} `json:"user"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal response failed: %v", err)
+		}
+		if !resp.Success || resp.Data.AccessToken == "" {
+			t.Fatalf("expected success with access token, got %+v", resp)
+		}
+		if resp.Data.User.Email != email {
+			t.Fatalf("expected user email %q, got %q", email, resp.Data.User.Email)
+		}
+	})
+}

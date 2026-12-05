@@ -158,6 +158,9 @@ func main() {
 	}
 	tokenSvc := authservice.NewTokenService(authRepo, signer, cfg.JWTRefreshExpiry, revoker)
 	authSvc := authservice.NewAuthService(authRepo, otpSvc, tokenSvc, cfg.ResetPasswordURL)
+	if cfg.GoogleClientID != "" {
+		authSvc.SetGoogleVerifier(authservice.NewGoogleVerifier(cfg.GoogleClientID))
+	}
 	authSvc.OnUserCreated = func(ctx context.Context, userID int64, first string, last *string, addr *authservice.Address) error {
 		if err := profiles.EnsureProfile(ctx, userID, first, last); err != nil {
 			return err

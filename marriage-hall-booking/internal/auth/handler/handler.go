@@ -33,6 +33,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/auth/register/verify-email", h.verifyOtp)
 	mux.HandleFunc("POST /api/v1/auth/register/verify-phone", h.verifyOtp)
 	mux.HandleFunc("POST /api/v1/auth/login", h.login)
+	mux.HandleFunc("POST /api/v1/auth/google", h.googleLogin)
 	mux.HandleFunc("POST /api/v1/auth/otp/resend", h.resendOtp)
 	mux.HandleFunc("POST /api/v1/auth/refresh", h.refresh)
 	mux.HandleFunc("POST /api/v1/auth/login/refresh", h.refresh) // alias from the spec
@@ -88,6 +89,10 @@ func (r *registerReq) UnmarshalJSON(data []byte) error {
 type loginReq struct {
 	Identifier string `json:"identifier"`
 	Password   string `json:"password"`
+}
+
+type googleLoginReq struct {
+	IDToken string `json:"idToken"`
 }
 
 type verifyOtpReq struct {
@@ -200,6 +205,26 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	res, err := h.svc.Login(r.Context(), req.Identifier, req.Password, ip(r), r.UserAgent())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	response.OK(w, "Login successful", res)
+}
+
+func (h *Handler) googleLogin(w http.ResponseWriter, r *http.Request) {
+	var req googleLoginReq
+	if !decode(w, r, &req) {
+		return
+	}
+	var e validate.Errors
+	e.Required("idToken", req.IDToken)
+	if len(e) > 0 {
+		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
+		return
+	}
+
+	res, err := h.svc.LoginWithGoogle(r.Context(), req.IDToken, ip(r), r.UserAgent())
 	if err != nil {
 		fail(w, err)
 		return

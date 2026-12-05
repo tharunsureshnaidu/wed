@@ -276,3 +276,21 @@ func TestMockPaymentProvider(t *testing.T) {
 		t.Fatal("mock should verify mock-valid-signature")
 	}
 }
+
+func TestCashfreeEnvironmentMatching(t *testing.T) {
+	sandboxClient := NewCashfreeClient("production", "TEST123", "cfsk_ma_test_abc", "", "https://api.cashfree.com", "")
+	if sandboxClient.baseURL != "https://sandbox.cashfree.com" {
+		t.Errorf("expected sandbox URL for TEST/cfsk_ma_test_ credentials, got %q", sandboxClient.baseURL)
+	}
+	if sandboxClient.checkoutBaseURL != "https://sandbox.cashfree.com" {
+		t.Errorf("expected sandbox checkout URL, got %q", sandboxClient.checkoutBaseURL)
+	}
+
+	prodClient := NewCashfreeClient("sandbox", "123456", "cfsk_ma_prod_xyz", "", "https://sandbox.cashfree.com", "")
+	if prodClient.baseURL != "https://api.cashfree.com" {
+		t.Errorf("expected production URL for cfsk_ma_prod_ credentials, got %q", prodClient.baseURL)
+	}
+	if prodClient.checkoutBaseURL != "https://payments.cashfree.com" {
+		t.Errorf("expected production checkout URL, got %q", prodClient.checkoutBaseURL)
+	}
+}

@@ -4,16 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/logger"
 	"net/url"
 	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+	"google.golang.org/api/idtoken"
 
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/auth/domain"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/auth/repository"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/apperr"
+	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/logger"
 )
 
 const (
@@ -33,11 +34,65 @@ func init() {
 	decoyHash, _ = bcrypt.GenerateFromPassword([]byte("decoy-password"), bcryptCost)
 }
 
+type GoogleClaims struct {
+	Subject       string
+	Email         string
+	EmailVerified bool
+	Name          string
+	Picture       string
+	GivenName     string
+	FamilyName    string
+}
+
+type GoogleVerifier interface {
+	Verify(ctx context.Context, idToken string) (*GoogleClaims, error)
+}
+
+type defaultGoogleVerifier struct {
+	clientID string
+}
+
+func NewGoogleVerifier(clientID string) GoogleVerifier {
+	return &defaultGoogleVerifier{clientID: clientID}
+}
+
+func (v *defaultGoogleVerifier) Verify(ctx context.Context, tokenString string) (*GoogleClaims, error) {
+	payload, err := idtoken.Validate(ctx, tokenString, v.clientID)
+	if err != nil {
+		return nil, err
+	}
+	claims := &GoogleClaims{
+		Subject: payload.Subject,
+	}
+	if email, ok := payload.Claims["email"].(string); ok {
+		claims.Email = email
+	}
+	if verified, ok := payload.Claims["email_verified"].(bool); ok {
+		claims.EmailVerified = verified
+	}
+	if name, ok := payload.Claims["name"].(string); ok {
+		claims.Name = name
+	}
+	if pic, ok := payload.Claims["picture"].(string); ok {
+		claims.Picture = pic
+	}
+	if gn, ok := payload.Claims["given_name"].(string); ok {
+		claims.GivenName = gn
+	}
+	if fn, ok := payload.Claims["family_name"].(string); ok {
+		claims.FamilyName = fn
+	}
+	return claims, nil
+}
+
 type AuthService struct {
 	repo     *repository.Repo
 	otp      *OtpService
 	tokens   *TokenService
 	resetURL string
+
+	googleVerifier GoogleVerifier
+
 	// OnUserCreated creates the matching user_profiles row, plus an addresses
 	// row when the signup gave one (addr is nil otherwise). A func rather than a
 	// package dependency so auth does not import the user module.
@@ -52,6 +107,10 @@ type AuthService struct {
 	//
 	// businessAddress is the signup address on one line, nil when none was given.
 	OnVendorCreated func(ctx context.Context, userID int64, businessName string, businessAddress *string) error
+}
+
+func (s *AuthService) SetGoogleVerifier(v GoogleVerifier) {
+	s.googleVerifier = v
 }
 
 func NewAuthService(repo *repository.Repo, otp *OtpService, tokens *TokenService, resetURL string) *AuthService {
@@ -245,6 +304,12 @@ func (s *AuthService) Login(ctx context.Context, identifier, password, ip, devic
 		return nil, apperr.Unauthorized("INVALID_CREDENTIALS", invalidCredentials)
 	}
 
+	if u.PasswordHash == "" {
+		bcrypt.CompareHashAndPassword(decoyHash, []byte(password))
+		s.recordFailure(ctx, identifier, ip, "Password login not supported for OAuth account")
+		return nil, apperr.Unauthorized("INVALID_CREDENTIALS", invalidCredentials)
+	}
+
 	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) != nil {
 		s.recordFailure(ctx, identifier, ip, "Invalid password")
 		return nil, apperr.Unauthorized("INVALID_CREDENTIALS", invalidCredentials)
@@ -263,6 +328,86 @@ func (s *AuthService) Login(ctx context.Context, identifier, password, ip, devic
 	if err := s.repo.RecordSuccessfulAttempt(ctx, identifier, ip); err != nil {
 		return nil, err
 	}
+	return s.issue(ctx, u, ip, device)
+}
+
+// LoginWithGoogle validates an OpenID Connect Google ID Token, links or creates
+// the user account with ROLE_CUSTOMER, and issues access & refresh tokens.
+func (s *AuthService) LoginWithGoogle(ctx context.Context, idToken, ip, device string) (*AuthResult, error) {
+	if s.googleVerifier == nil {
+		return nil, apperr.Internal("CONFIG_ERROR", "Google authentication is not configured")
+	}
+	claims, err := s.googleVerifier.Verify(ctx, idToken)
+	if err != nil {
+		logger.Warn("google id token verification failed", logger.Err(err))
+		return nil, apperr.Unauthorized("INVALID_CREDENTIALS", "Google authentication failed: "+err.Error())
+	}
+	if claims.Email == "" {
+		return nil, apperr.BadRequest("INVALID_TOKEN", "Google profile did not contain an email address")
+	}
+	if !claims.EmailVerified {
+		return nil, apperr.BadRequest("UNVERIFIED_EMAIL", "Google email is not verified")
+	}
+
+	// 1. Try finding user by google_id
+	var u *domain.User
+	if claims.Subject != "" {
+		u, err = s.repo.FindByGoogleID(ctx, claims.Subject)
+		if err != nil && !errors.Is(err, repository.ErrNotFound) {
+			return nil, err
+		}
+	}
+
+	// 2. If not found by google_id, try finding by email
+	if u == nil {
+		u, err = s.repo.FindByIdentifier(ctx, claims.Email)
+		if err != nil && !errors.Is(err, repository.ErrNotFound) {
+			return nil, err
+		}
+		if u != nil {
+			// Found existing user by email: link google_id to avoid creating duplicates
+			if claims.Subject != "" {
+				if err := s.repo.LinkGoogleAccount(ctx, u.ID, claims.Subject); err != nil {
+					return nil, err
+				}
+				u.GoogleID = &claims.Subject
+				u.IsEmailVerified = true
+			}
+		}
+	}
+
+	// 3. If user still does not exist, create a new one
+	if u == nil {
+		fullName := claims.Name
+		if strings.TrimSpace(fullName) == "" {
+			parts := strings.Split(claims.Email, "@")
+			fullName = parts[0]
+		}
+		id, err := s.repo.CreateGoogleUser(ctx, fullName, claims.Email, claims.Subject)
+		if err != nil {
+			return nil, err
+		}
+		u, err = s.repo.FindByID(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+
+		if s.OnUserCreated != nil {
+			first, last := splitName(fullName)
+			if err := s.OnUserCreated(ctx, id, first, last, nil); err != nil {
+				logger.Error("google user post-create hook", "userId", id, logger.Err(err))
+			}
+		}
+	}
+
+	if err := canSignIn(u); err != nil {
+		return nil, err
+	}
+
+	if err := s.repo.RecordSuccessfulAttempt(ctx, claims.Email, ip); err != nil {
+		return nil, err
+	}
+
 	return s.issue(ctx, u, ip, device)
 }
 

@@ -1700,9 +1700,19 @@ function buildRequest(folder, method, p) {
   }
   if (key === "POST /api/v1/payments/webhook") {
     headers.push({
+      key: "x-webhook-signature",
+      value: "{{webhookSignature}}",
+      description: "Cashfree Base64 HMAC-SHA256 signature",
+    });
+    headers.push({
+      key: "x-webhook-timestamp",
+      value: "{{webhookTimestamp}}",
+      description: "Webhook timestamp",
+    });
+    headers.push({
       key: "X-Signature",
       value: "{{webhookSignature}}",
-      description: "HMAC-SHA256 of raw body, keyed with PAYMENT_WEBHOOK_SECRET",
+      description: "HMAC-SHA256 hex or base64 of raw body, keyed with PAYMENT_WEBHOOK_SECRET",
     });
   }
 
@@ -1835,6 +1845,36 @@ function main() {
           script: { type: "text/javascript", exec: script.split("\n") },
         },
       ];
+      if (key === "POST /api/v1/payments/webhook") {
+        item.event.unshift({
+          listen: "prerequest",
+          script: {
+            type: "text/javascript",
+            exec: [
+              "// Compute HMAC-SHA256 signature automatically for webhook testing",
+              "const secret = pm.environment.get('CASHFREE_WEBHOOK_SECRET') ||",
+              "               pm.collectionVariables.get('PAYMENT_WEBHOOK_SECRET') ||",
+              "               pm.environment.get('PAYMENT_WEBHOOK_SECRET') ||",
+              "               'mock-cashfree-secret';",
+              "const timestamp = Math.floor(Date.now() / 1000).toString();",
+              "const body = pm.request.body.raw || '';",
+              "",
+              "// For Cashfree: Base64(HMAC-SHA256(timestamp + body, secret))",
+              "let sig = '';",
+              "if (secret === 'mock-cashfree-secret' || !secret) {",
+              "    sig = 'mock-valid-signature';",
+              "} else {",
+              "    const hash = CryptoJS.HmacSHA256(timestamp + body, secret);",
+              "    sig = CryptoJS.enc.Base64.stringify(hash);",
+              "}",
+              "",
+              "pm.variables.set('webhookTimestamp', timestamp);",
+              "pm.variables.set('webhookSignature', sig);",
+              "console.log('Automated Webhook Signature computed:', sig);"
+            ]
+          }
+        });
+      }
       sub.push(item);
     }
 

@@ -620,3 +620,127 @@ func TestUserViewJSONSerialization(t *testing.T) {
 		t.Fatalf("expected raw JSON not to contain duplicate 'name' field, got %s", raw)
 	}
 }
+
+type mockGoogleVerifier struct {
+	verifyFunc func(ctx context.Context, idToken string) (*GoogleClaims, error)
+}
+
+func (m *mockGoogleVerifier) Verify(ctx context.Context, idToken string) (*GoogleClaims, error) {
+	return m.verifyFunc(ctx, idToken)
+}
+
+func TestLoginWithGoogle(t *testing.T) {
+	svc, repo, pool := setup(t)
+	ctx := context.Background()
+
+	t.Run("creates new user from Google token", func(t *testing.T) {
+		email := uniqueEmail(t, pool)
+		googleSub := "google_sub_" + strings.ReplaceAll(email, "@", "_")
+
+		verifier := &mockGoogleVerifier{
+			verifyFunc: func(ctx context.Context, idToken string) (*GoogleClaims, error) {
+				return &GoogleClaims{
+					Subject:       googleSub,
+					Email:         email,
+					EmailVerified: true,
+					Name:          "Google Tester",
+				}, nil
+			},
+		}
+		svc.SetGoogleVerifier(verifier)
+
+		res, err := svc.LoginWithGoogle(ctx, "mock_valid_token", "127.0.0.1", "test-agent")
+		if err != nil {
+			t.Fatalf("LoginWithGoogle failed: %v", err)
+		}
+		if res.AccessToken == "" || res.RefreshToken == "" {
+			t.Fatalf("expected tokens, got access=%q refresh=%q", res.AccessToken, res.RefreshToken)
+		}
+		if res.User.Email == nil || *res.User.Email != email {
+			t.Fatalf("expected email %q, got %v", email, res.User.Email)
+		}
+		if res.User.FullName != "Google Tester" {
+			t.Fatalf("expected full name Google Tester, got %q", res.User.FullName)
+		}
+
+		u, err := repo.FindByID(ctx, res.User.ID)
+		if err != nil {
+			t.Fatalf("FindByID failed: %v", err)
+		}
+		if !u.IsEmailVerified {
+			t.Fatal("expected user email to be verified")
+		}
+		if u.GoogleID == nil || *u.GoogleID != googleSub {
+			t.Fatalf("expected googleID %q, got %v", googleSub, u.GoogleID)
+		}
+		if u.AuthProvider != domain.ProviderGoogle {
+			t.Fatalf("expected auth_provider GOOGLE, got %q", u.AuthProvider)
+		}
+
+		// Try logging in with a password on this Google-only account; must be rejected
+		_, err = svc.Login(ctx, email, "any_password", "127.0.0.1", "test-agent")
+		if err == nil {
+			t.Fatal("expected password login on oauth account to fail")
+		}
+	})
+
+	t.Run("links existing user by email", func(t *testing.T) {
+		email := uniqueEmail(t, pool)
+		// First register via standard email flow
+		_, err := svc.RegisterUser(ctx, RegisterInput{
+			FullName: "Existing Email User",
+			Email:    str(email),
+			Password: "Passw0rd!!",
+		}, "127.0.0.1")
+		if err != nil {
+			t.Fatalf("RegisterUser failed: %v", err)
+		}
+
+		googleSub := "google_link_" + strings.ReplaceAll(email, "@", "_")
+		verifier := &mockGoogleVerifier{
+			verifyFunc: func(ctx context.Context, idToken string) (*GoogleClaims, error) {
+				return &GoogleClaims{
+					Subject:       googleSub,
+					Email:         email,
+					EmailVerified: true,
+					Name:          "Existing User",
+				}, nil
+			},
+		}
+		svc.SetGoogleVerifier(verifier)
+
+		res, err := svc.LoginWithGoogle(ctx, "mock_token", "127.0.0.1", "test-agent")
+		if err != nil {
+			t.Fatalf("LoginWithGoogle failed: %v", err)
+		}
+
+		u, err := repo.FindByID(ctx, res.User.ID)
+		if err != nil {
+			t.Fatalf("FindByID failed: %v", err)
+		}
+		if u.GoogleID == nil || *u.GoogleID != googleSub {
+			t.Fatalf("expected googleID to be linked as %q, got %v", googleSub, u.GoogleID)
+		}
+		if !u.IsEmailVerified {
+			t.Fatal("expected email to be verified after google login")
+		}
+	})
+
+	t.Run("rejects unverified google email", func(t *testing.T) {
+		verifier := &mockGoogleVerifier{
+			verifyFunc: func(ctx context.Context, idToken string) (*GoogleClaims, error) {
+				return &GoogleClaims{
+					Subject:       "sub_123",
+					Email:         "unverified@test.local",
+					EmailVerified: false,
+				}, nil
+			},
+		}
+		svc.SetGoogleVerifier(verifier)
+
+		_, err := svc.LoginWithGoogle(ctx, "mock_unverified_token", "127.0.0.1", "test-agent")
+		if err == nil {
+			t.Fatal("expected unverified email to be rejected")
+		}
+	})
+}
