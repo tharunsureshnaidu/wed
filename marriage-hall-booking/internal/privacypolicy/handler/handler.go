@@ -40,18 +40,22 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	admin := func(fn http.HandlerFunc) http.Handler {
 		return middleware.Chain(fn,
 			middleware.RequireAuth(h.signer),
-			middleware.RequireRole(domain.RoleAdmin))
+			middleware.RequireRole(domain.RoleAdmin, domain.RoleSuperAdmin))
 	}
 
 	// Protected Admin APIs
-	mux.Handle("POST /api/admin/privacy-policy", admin(h.create))
-
-	mux.Handle("GET /api/admin/privacy-policy", admin(h.getAll))
-
-	mux.Handle("PUT /api/admin/privacy-policy/{id}", admin(h.update))
+	for _, prefix := range []string{"/api", "/api/v1"} {
+		mux.Handle("POST "+prefix+"/admin/privacy-policy", admin(h.create))
+		mux.Handle("GET "+prefix+"/admin/privacy-policy", admin(h.getAll))
+		mux.Handle("GET "+prefix+"/admin/privacy-policy/{id}", admin(h.getByID))
+		mux.Handle("PUT "+prefix+"/admin/privacy-policy/{id}", admin(h.update))
+		mux.Handle("POST "+prefix+"/admin/privacy-policy/{id}/activate", admin(h.activate))
+		mux.Handle("POST "+prefix+"/admin/privacy-policy/{id}/deactivate", admin(h.deactivate))
+	}
 
 	// Public User / Mobile API — NO TOKEN REQUIRED
 	mux.HandleFunc("GET /api/privacy-policy", h.getActive)
+	mux.HandleFunc("GET /api/v1/privacy-policy", h.getActive)
 }
 
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {

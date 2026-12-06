@@ -130,6 +130,19 @@ func (r *Repo) Update(ctx context.Context, userID int64, firstName string, lastN
 	return nil
 }
 
+func (r *Repo) UpdateAvatar(ctx context.Context, userID int64, avatarURL *string) error {
+	tag, err := r.db.Exec(ctx,
+		`UPDATE user_profiles SET avatar_url = $2, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = $1 AND is_deleted = FALSE`, userID, avatarURL)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // SoftDelete marks the profile and the account deleted. Rows are kept because
 // bookings and payments reference this user and must stay auditable.
 func (r *Repo) SoftDelete(ctx context.Context, userID int64) error {

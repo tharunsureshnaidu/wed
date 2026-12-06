@@ -66,15 +66,20 @@ func (h *Handler) Register(mux *http.ServeMux) {
 
 	auth := middleware.RequireAuth(h.signer)
 	admin := func(fn http.HandlerFunc) http.Handler {
-		return middleware.Chain(fn, auth, middleware.RequireRole(domain.RoleAdmin))
+		return middleware.Chain(fn, auth, middleware.RequireRole(domain.RoleAdmin, domain.RoleSuperAdmin))
 	}
 
 	// User Feedback Submission (Authenticated)
 	mux.Handle("POST /api/v1/feedback", auth(http.HandlerFunc(h.submit)))
 	mux.Handle("GET /api/v1/feedback/my-feedback", auth(http.HandlerFunc(h.listMine)))
 
-	// Admin Feedback Management (ROLE_ADMIN only)
-	mux.Handle("GET /api/admin/feedback", admin(h.listAll))
+	// Admin Feedback Management (ROLE_ADMIN / ROLE_SUPER_ADMIN)
+	for _, prefix := range []string{"/api", "/api/v1"} {
+		mux.Handle("GET "+prefix+"/admin/feedback", admin(h.listAll))
+		mux.Handle("GET "+prefix+"/admin/feedback/summary", admin(h.summary))
+		mux.Handle("GET "+prefix+"/admin/feedback/{id}", admin(h.getByID))
+		mux.Handle("PUT "+prefix+"/admin/feedback/{id}", admin(h.update))
+	}
 }
 
 // submit processes user feedback submissions (supports both JSON and multipart form-data).

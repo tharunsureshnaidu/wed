@@ -22,6 +22,8 @@ type Config struct {
 	LogOtpCodes           bool
 	WebhookSecret         string
 	PublicBaseURL         string
+	PaymentReturnURL      string
+	AllowMockPayment      bool
 	CashfreeEnv           string
 	CashfreeClientID      string
 	CashfreeClientSecret  string
@@ -29,6 +31,7 @@ type Config struct {
 	CashfreeBaseURL       string
 	CashfreeAppID         string
 	GoogleClientID        string
+	GoogleAuthRequired    bool
 	CORSOrigins           []string
 }
 
@@ -71,7 +74,9 @@ func Load() Config {
 		ResetPasswordURL:      env("FRONTEND_RESET_PASSWORD_URL", "http://localhost:3000/reset-password"),
 		LogOtpCodes:           env("LOG_OTP_CODES", "true") == "true",
 		WebhookSecret:         env("PAYMENT_WEBHOOK_SECRET", ""),
-		PublicBaseURL:         env("PUBLIC_BASE_URL", "https://apnavenues.com"),
+		PublicBaseURL:         env("PUBLIC_BASE_URL", ""),
+		PaymentReturnURL:      env("PAYMENT_RETURN_URL", ""),
+		AllowMockPayment:      strings.EqualFold(env("ALLOW_MOCK_PAYMENT", "false"), "true"),
 		CashfreeEnv:           env("CASHFREE_ENV", "sandbox"),
 		CashfreeClientID:      resolveCashfreeClientID(env("CASHFREE_CLIENT_ID", ""), env("CASHFREE_APP_ID", "")),
 		CashfreeClientSecret:  env("CASHFREE_CLIENT_SECRET", ""),
@@ -79,6 +84,7 @@ func Load() Config {
 		CashfreeBaseURL:       env("CASHFREE_BASE_URL", "https://sandbox.cashfree.com"),
 		CashfreeAppID:         env("CASHFREE_APP_ID", ""),
 		GoogleClientID:        env("GOOGLE_CLIENT_ID", ""),
+		GoogleAuthRequired:    !strings.EqualFold(env("GOOGLE_AUTH_REQUIRED", "true"), "false"),
 		CORSOrigins:           strings.Split(env("CORS_ORIGINS", "http://localhost:3000"), ","),
 	}
 }
@@ -158,17 +164,30 @@ func loadDotEnv(path string) {
 // describe where the process is running rather than what it talks to, so the
 // deployment - not a file baked into the image - has the final say.
 var envWins = map[string]bool{
-	"APP_ENV":         true,
-	"PUBLIC_BASE_URL": true,
-	"TRUSTED_PROXIES": true,
-	"LOG_LEVEL":       true,
-	"DB_SSLMODE":      true,
+	"APP_ENV":                     true,
+	"PUBLIC_BASE_URL":             true,
+	"TRUSTED_PROXIES":             true,
+	"LOG_LEVEL":                   true,
+	"DB_SSLMODE":                  true,
 	// Security-relevant switches a deployment must be able to turn off even
 	// when a development .env is present in the image.
-	"OTP_FIXED_CODE": true,
-	"LOG_OTP_CODES":  true,
-	"CORS_ORIGINS":   true,
-	"JWT_SECRET":     true,
+	"OTP_FIXED_CODE":              true,
+	"LOG_OTP_CODES":               true,
+	"CORS_ORIGINS":                true,
+	"JWT_SECRET":                  true,
+	"RATE_LIMIT_DISABLED":         true,
+	"FRONTEND_RESET_PASSWORD_URL": true,
+	"PAYMENT_RETURN_URL":          true,
+	"PAYMENT_WEBHOOK_SECRET":      true,
+	"ALLOW_MOCK_PAYMENT":          true,
+	"CASHFREE_ENV":                true,
+	"CASHFREE_BASE_URL":           true,
+	"CASHFREE_CLIENT_ID":          true,
+	"CASHFREE_CLIENT_SECRET":      true,
+	"CASHFREE_WEBHOOK_SECRET":     true,
+	"CASHFREE_APP_ID":             true,
+	"GOOGLE_CLIENT_ID":            true,
+	"GOOGLE_AUTH_REQUIRED":        true,
 }
 
 func ms(v string) time.Duration {

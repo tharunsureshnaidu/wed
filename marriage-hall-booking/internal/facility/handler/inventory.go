@@ -23,7 +23,7 @@ func (h *Handler) RegisterInventory(mux *http.ServeMux) {
 	auth := middleware.RequireAuth(h.signer)
 	owner := func(fn http.HandlerFunc) http.Handler {
 		return middleware.Chain(fn, auth,
-			middleware.RequireRole(domain.RoleHallOwner, domain.RoleAdmin))
+			middleware.RequireRole(domain.RoleHallOwner, domain.RoleAdmin, domain.RoleSuperAdmin))
 	}
 
 	mux.Handle("DELETE /api/v1/hotels/{id}/room-types/{childId}", owner(h.deleteRoomType))
@@ -32,9 +32,11 @@ func (h *Handler) RegisterInventory(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/hotels/{id}/hourly-packages", owner(h.createHourlyPackage))
 	mux.Handle("DELETE /api/v1/hotels/{id}/hourly-packages/{childId}", owner(h.deleteHourlyPackage))
 
+	mux.HandleFunc("GET /api/v1/halls/{id}/addons", h.listAddons)
 	mux.Handle("POST /api/v1/halls/{id}/addons", owner(h.createAddon))
 	mux.Handle("DELETE /api/v1/halls/{id}/addons/{childId}", owner(h.deleteAddon))
 
+	mux.HandleFunc("GET /api/v1/halls/{id}/advance-rules", h.getAdvanceRule)
 	mux.Handle("POST /api/v1/halls/{id}/advance-rules", owner(h.setAdvanceRule))
 
 	mux.HandleFunc("GET /api/v1/facilities/{id}/policies", h.listPolicies)

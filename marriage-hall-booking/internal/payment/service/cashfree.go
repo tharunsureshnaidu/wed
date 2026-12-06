@@ -11,18 +11,23 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/apperr"
+	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/logger"
 )
+
+const defaultMaxWebhookSkew = 5 * time.Minute
 
 // PaymentProvider is the provider contract used by the booking payment flow.
 type PaymentProvider interface {
 	CreateOrder(ctx context.Context, bookingID string, userID int64, amount float64, currency string, customerEmail string, customerPhone string) (*ProviderOrder, error)
 	GetOrderStatus(ctx context.Context, orderID string) (*ProviderOrderStatus, error)
 	Refund(ctx context.Context, orderID, refundID string, amount float64, currency, reason string) (*ProviderRefund, error)
+	GetRefundStatus(ctx context.Context, orderID, refundID string) (*ProviderRefund, error)
 	VerifyWebhook(body []byte, signature, timestamp string) bool
 }
 
@@ -53,13 +58,17 @@ type ProviderRefund struct {
 }
 
 type CashfreeClient struct {
-	baseURL         string
-	apiKey          string
-	apiSecret       string
-	webhookSecret   string
-	publicBaseURL   string
-	checkoutBaseURL string
-	httpClient      *http.Client
+	env              string
+	baseURL          string
+	apiKey           string
+	apiSecret        string
+	webhookSecret    string
+	publicBaseURL    string
+	paymentReturnURL string
+	checkoutBaseURL  string
+	httpClient       *http.Client
+	now              func() time.Time
+	maxWebhookSkew   time.Duration
 }
 
 func (c *CashfreeClient) Environment() string {
@@ -100,11 +109,14 @@ func NewCashfreeClient(env, apiKey, apiSecret, webhookSecret, baseURL, publicBas
 	}
 	checkoutBaseURL := "https://payments.cashfree.com"
 	if strings.EqualFold(env, "production") {
+		env = "production"
 		checkoutBaseURL = "https://payments.cashfree.com"
 	} else {
+		env = "sandbox"
 		checkoutBaseURL = "https://sandbox.cashfree.com"
 	}
 	return &CashfreeClient{
+		env:             env,
 		baseURL:         strings.TrimRight(baseURL, "/"),
 		apiKey:          apiKey,
 		apiSecret:       apiSecret,
@@ -112,10 +124,20 @@ func NewCashfreeClient(env, apiKey, apiSecret, webhookSecret, baseURL, publicBas
 		publicBaseURL:   strings.TrimRight(strings.TrimSpace(publicBaseURL), "/"),
 		checkoutBaseURL: checkoutBaseURL,
 		httpClient:      &http.Client{Timeout: 15 * time.Second},
+		now:             time.Now,
+		maxWebhookSkew:  defaultMaxWebhookSkew,
 	}
 }
 
-// sanitizePhone ensures Cashfree gets a valid 10-digit number.
+// SetPaymentReturnURL configures the browser return URL embedded in Cashfree order_meta.
+func (c *CashfreeClient) SetPaymentReturnURL(raw string) {
+	if c == nil {
+		return
+	}
+	c.paymentReturnURL = strings.TrimSpace(raw)
+}
+
+// sanitizePhone extracts a 10-digit Indian phone number, returning "" if invalid.
 func sanitizePhone(phone string) string {
 	var b strings.Builder
 	for _, r := range phone {
@@ -126,14 +148,48 @@ func sanitizePhone(phone string) string {
 	digits := b.String()
 	if len(digits) == 12 && strings.HasPrefix(digits, "91") {
 		digits = digits[2:]
+	} else if len(digits) == 11 && strings.HasPrefix(digits, "0") {
+		digits = digits[1:]
 	}
-	if len(digits) < 10 {
-		return "9999999999"
+	if len(digits) != 10 {
+		return ""
 	}
-	if len(digits) > 10 {
-		return digits[len(digits)-10:]
+	if digits == "0000000000" || digits == "9999999999" {
+		return ""
 	}
 	return digits
+}
+
+func (c *CashfreeClient) resolveOrderURLs() (returnURL, notifyURL string, err error) {
+	publicURL := strings.TrimRight(strings.TrimSpace(c.publicBaseURL), "/")
+	if publicURL == "" {
+		return "", "", apperr.Internal("PAYMENT_CONFIG_ERROR", "Payment service public URL is not configured")
+	}
+	pubParsed, parseErr := url.Parse(publicURL)
+	if parseErr != nil || pubParsed.Scheme == "" || pubParsed.Host == "" {
+		return "", "", apperr.Internal("PAYMENT_CONFIG_ERROR", "Payment service public URL is invalid")
+	}
+	if strings.EqualFold(c.env, "production") {
+		h := strings.ToLower(pubParsed.Hostname())
+		if !strings.EqualFold(pubParsed.Scheme, "https") || h == "localhost" || h == "127.0.0.1" || h == "::1" {
+			return "", "", apperr.Internal("PAYMENT_CONFIG_ERROR", "Payment service requires a public HTTPS URL in production")
+		}
+	}
+
+	notifyURL = publicURL + "/api/v1/payments/webhook"
+
+	if ret := strings.TrimSpace(c.paymentReturnURL); ret != "" {
+		if strings.Contains(ret, "{order_id}") {
+			returnURL = ret
+		} else if strings.Contains(ret, "?") {
+			returnURL = ret + "&order_id={order_id}"
+		} else {
+			returnURL = ret + "?order_id={order_id}"
+		}
+	} else {
+		returnURL = publicURL + "/api/v1/payments/return?order_id={order_id}"
+	}
+	return returnURL, notifyURL, nil
 }
 
 func (c *CashfreeClient) CreateOrder(ctx context.Context, bookingID string, userID int64, amount float64, currency string, customerEmail string, customerPhone string) (*ProviderOrder, error) {
@@ -156,26 +212,31 @@ func (c *CashfreeClient) CreateOrder(ctx context.Context, bookingID string, user
 
 	customerPhone = sanitizePhone(customerPhone)
 	customerEmail = strings.TrimSpace(customerEmail)
-	if customerEmail == "" {
-		customerEmail = fmt.Sprintf("user%d@example.com", userID)
+	if customerPhone == "" {
+		return nil, apperr.BadRequest("CUSTOMER_CONTACT_REQUIRED", "A valid 10-digit phone number is required before payment")
+	}
+	if customerEmail != "" && !strings.Contains(customerEmail, "@") {
+		customerEmail = ""
 	}
 
-	publicURL := strings.TrimRight(strings.TrimSpace(c.publicBaseURL), "/")
-	if publicURL == "" || strings.Contains(publicURL, "localhost") || strings.Contains(publicURL, "127.0.0.1") {
-		publicURL = "https://apnavenues.com"
+	returnURL, notifyURL, err := c.resolveOrderURLs()
+	if err != nil {
+		return nil, err
 	}
-	returnURL := publicURL + "/payments/return"
-	notifyURL := publicURL + "/api/v1/payments/webhook"
+
+	customerDetails := map[string]any{
+		"customer_id":    fmt.Sprintf("user-%d", userID),
+		"customer_phone": customerPhone,
+	}
+	if customerEmail != "" {
+		customerDetails["customer_email"] = customerEmail
+	}
 
 	payload := map[string]any{
-		"order_id":       merchantOrderID,
-		"order_amount":   amount,
-		"order_currency": currency,
-		"customer_details": map[string]any{
-			"customer_id":    fmt.Sprintf("user-%d", userID),
-			"customer_email": customerEmail,
-			"customer_phone": customerPhone,
-		},
+		"order_id":         merchantOrderID,
+		"order_amount":     amount,
+		"order_currency":   currency,
+		"customer_details": customerDetails,
 		"order_meta": map[string]any{
 			"return_url": returnURL,
 			"notify_url": notifyURL,
@@ -205,11 +266,16 @@ func (c *CashfreeClient) CreateOrder(ctx context.Context, bookingID string, user
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		cleanBody := strings.TrimSpace(string(respBody))
-		if resp.StatusCode == http.StatusUnauthorized {
+		logger.Error("cashfree create order error", "status", resp.StatusCode, "body", cleanBody)
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			return nil, apperr.BadGateway("PAYMENT_GATEWAY_AUTH_FAILED",
-				"Cashfree authentication failed: please ensure your CASHFREE_CLIENT_ID and CASHFREE_CLIENT_SECRET in .env are generated from Payment Gateway (PG), not Secure ID")
+				"Payment gateway authentication failed; please try again later")
 		}
-		return nil, apperr.BadGateway("PAYMENT_GATEWAY_ERROR", fmt.Sprintf("Cashfree error (%d): %s", resp.StatusCode, cleanBody))
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+			return nil, apperr.BadGateway("PAYMENT_GATEWAY_REJECTED",
+				"Payment gateway rejected the order request")
+		}
+		return nil, apperr.BadGateway("PAYMENT_GATEWAY_ERROR", "Payment gateway is temporarily unavailable")
 	}
 
 	var result struct {
@@ -265,11 +331,12 @@ func (c *CashfreeClient) GetOrderStatus(ctx context.Context, orderID string) (*P
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		cleanBody := strings.TrimSpace(string(body))
-		if resp.StatusCode == http.StatusUnauthorized {
+		logger.Error("cashfree get order status error", "orderId", orderID, "status", resp.StatusCode, "body", cleanBody)
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			return nil, apperr.BadGateway("PAYMENT_GATEWAY_AUTH_FAILED",
-				"Cashfree authentication failed while verifying order status")
+				"Payment gateway authentication failed while verifying order status")
 		}
-		return nil, apperr.BadGateway("PAYMENT_GATEWAY_ERROR", fmt.Sprintf("Cashfree status error (%d): %s", resp.StatusCode, cleanBody))
+		return nil, apperr.BadGateway("PAYMENT_GATEWAY_ERROR", "Unable to verify payment status with gateway")
 	}
 
 	var out struct {
@@ -302,7 +369,7 @@ func (c *CashfreeClient) Refund(ctx context.Context, orderID, refundID string, a
 	if err != nil {
 		return nil, err
 	}
-	reqURL := fmt.Sprintf("%s/pg/orders/%s/refunds", c.baseURL, orderID)
+	reqURL := fmt.Sprintf("%s/pg/orders/%s/refunds", c.baseURL, url.PathEscape(orderID))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -322,7 +389,11 @@ func (c *CashfreeClient) Refund(ctx context.Context, orderID, refundID string, a
 		return nil, err
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("cashfree refund failed: %s: %s", resp.Status, strings.TrimSpace(string(respBody)))
+		logger.Error("cashfree refund error", "orderId", orderID, "refundId", refundID, "status", resp.StatusCode, "body", strings.TrimSpace(string(respBody)))
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+			return nil, apperr.BadGateway("PAYMENT_GATEWAY_REJECTED", "Payment gateway rejected the refund request")
+		}
+		return nil, apperr.BadGateway("PAYMENT_GATEWAY_ERROR", "Payment gateway refund request failed")
 	}
 	var out struct {
 		CFRefundID string `json:"cf_refund_id"`
@@ -342,58 +413,141 @@ func (c *CashfreeClient) Refund(ctx context.Context, orderID, refundID string, a
 	return &ProviderRefund{RefundID: gatewayID, Status: out.Status}, nil
 }
 
+func (c *CashfreeClient) GetRefundStatus(ctx context.Context, orderID, refundID string) (*ProviderRefund, error) {
+	if c == nil || c.apiKey == "" || c.apiSecret == "" {
+		return nil, fmt.Errorf("cashfree credentials not configured")
+	}
+	if strings.TrimSpace(orderID) == "" || strings.TrimSpace(refundID) == "" {
+		return nil, fmt.Errorf("order id and refund id are required")
+	}
+	reqURL := fmt.Sprintf("%s/pg/orders/%s/refunds/%s", c.baseURL, url.PathEscape(orderID), url.PathEscape(refundID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("x-client-id", c.apiKey)
+	req.Header.Set("x-client-secret", c.apiSecret)
+	req.Header.Set("x-api-version", "2026-01-01")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		logger.Error("cashfree get refund status error", "orderId", orderID, "refundId", refundID, "status", resp.StatusCode, "body", strings.TrimSpace(string(respBody)))
+		return nil, apperr.BadGateway("PAYMENT_GATEWAY_ERROR", "Unable to verify refund status with gateway")
+	}
+	var out struct {
+		CFRefundID string `json:"cf_refund_id"`
+		RefundID   string `json:"refund_id"`
+		Status     string `json:"refund_status"`
+	}
+	if err := json.Unmarshal(respBody, &out); err != nil {
+		return nil, err
+	}
+	gatewayID := out.CFRefundID
+	if gatewayID == "" {
+		gatewayID = out.RefundID
+	}
+	if gatewayID == "" {
+		gatewayID = refundID
+	}
+	return &ProviderRefund{RefundID: gatewayID, Status: out.Status}, nil
+}
+
+func parseWebhookTimestamp(raw string) (time.Time, bool) {
+	ts := strings.TrimSpace(raw)
+	if ts == "" {
+		return time.Time{}, false
+	}
+	if n, err := strconv.ParseInt(ts, 10, 64); err == nil && n > 0 {
+		// Cashfree sends epoch milliseconds (13+ digits) or seconds (10 digits).
+		if n >= 1_000_000_000_000 {
+			return time.UnixMilli(n), true
+		}
+		return time.Unix(n, 0), true
+	}
+	if t, err := time.Parse(time.RFC3339, ts); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
+}
+
 func (c *CashfreeClient) VerifyWebhook(body []byte, signature, timestamp string) bool {
 	if c == nil {
 		return false
 	}
 	signature = strings.TrimSpace(signature)
-	if signature == "" {
-		return false
-	}
-	secrets := make([]string, 0, 2)
-	if strings.TrimSpace(c.webhookSecret) != "" {
-		secrets = append(secrets, c.webhookSecret)
-	}
-	if strings.TrimSpace(c.apiSecret) != "" && c.apiSecret != c.webhookSecret {
-		secrets = append(secrets, c.apiSecret)
-	}
-	if len(secrets) == 0 {
+	secret := strings.TrimSpace(c.webhookSecret)
+	if signature == "" || secret == "" {
 		return false
 	}
 
-	for _, sec := range secrets {
-		candidates := make([]string, 0, 2)
-		if strings.TrimSpace(timestamp) != "" {
-			h := hmac.New(sha256.New, []byte(sec))
-			_, _ = h.Write([]byte(timestamp))
-			_, _ = h.Write(body)
-			candidates = append(candidates, base64.StdEncoding.EncodeToString(h.Sum(nil)))
+	ts := strings.TrimSpace(timestamp)
+	if strings.EqualFold(c.env, "production") && ts == "" {
+		return false
+	}
+	if ts != "" {
+		parsedTS, ok := parseWebhookTimestamp(ts)
+		if !ok {
+			return false
 		}
-		h := hmac.New(sha256.New, []byte(sec))
+		nowFn := c.now
+		if nowFn == nil {
+			nowFn = time.Now
+		}
+		skew := c.maxWebhookSkew
+		if skew <= 0 {
+			skew = defaultMaxWebhookSkew
+		}
+		diff := nowFn().Sub(parsedTS)
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff > skew {
+			return false
+		}
+	}
+
+	candidates := make([]string, 0, 2)
+	if ts != "" {
+		h := hmac.New(sha256.New, []byte(secret))
+		_, _ = h.Write([]byte(ts))
 		_, _ = h.Write(body)
 		candidates = append(candidates, base64.StdEncoding.EncodeToString(h.Sum(nil)))
-		for _, want := range candidates {
-			if hmac.Equal([]byte(want), []byte(signature)) {
-				return true
-			}
+	} else {
+		h := hmac.New(sha256.New, []byte(secret))
+		_, _ = h.Write(body)
+		candidates = append(candidates, base64.StdEncoding.EncodeToString(h.Sum(nil)))
+	}
+	for _, want := range candidates {
+		if hmac.Equal([]byte(want), []byte(signature)) {
+			return true
 		}
 	}
 	return false
 }
 
-// MockPaymentProvider supplies a complete, zero-dependency provider for testing and development.
+// MockPaymentProvider supplies a zero-dependency provider for unit testing and local development.
 type MockPaymentProvider struct {
-	BaseURL      string
-	MockStatus   string
-	Secret       string
-	CreatedOrder *ProviderOrder
+	BaseURL              string
+	MockStatus           string
+	Secret               string
+	AllowMagicSignatures bool
+	CreatedOrder         *ProviderOrder
 }
 
 func NewMockPaymentProvider() *MockPaymentProvider {
 	return &MockPaymentProvider{
-		BaseURL:    "https://sandbox.cashfree.com",
-		MockStatus: "PAID",
-		Secret:     "mock-cashfree-secret",
+		BaseURL:              "https://sandbox.cashfree.com",
+		MockStatus:           "PAID",
+		Secret:               "mock-cashfree-secret",
+		AllowMagicSignatures: false,
 	}
 }
 
@@ -446,12 +600,26 @@ func (m *MockPaymentProvider) Refund(ctx context.Context, orderID, refundID stri
 	}, nil
 }
 
+func (m *MockPaymentProvider) GetRefundStatus(ctx context.Context, orderID, refundID string) (*ProviderRefund, error) {
+	return &ProviderRefund{
+		RefundID: refundID,
+		Status:   "SUCCESS",
+	}, nil
+}
+
 func (m *MockPaymentProvider) VerifyWebhook(body []byte, signature, timestamp string) bool {
-	if signature == "mock-valid-signature" || signature == "test-sig" {
+	if m == nil {
+		return false
+	}
+	signature = strings.TrimSpace(signature)
+	if signature == "" {
+		return false
+	}
+	if m.AllowMagicSignatures && (signature == "mock-valid-signature" || signature == "test-sig") {
 		return true
 	}
-	if m.Secret == "" {
-		return true
+	if strings.TrimSpace(m.Secret) == "" {
+		return false
 	}
 	candidates := make([]string, 0, 2)
 	if strings.TrimSpace(timestamp) != "" {

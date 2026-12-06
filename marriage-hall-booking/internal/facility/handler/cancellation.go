@@ -33,7 +33,7 @@ type cancellationReq struct {
 func (h *Handler) RegisterCancellation(mux *http.ServeMux) {
 	owner := func(fn http.HandlerFunc) http.Handler {
 		return middleware.Chain(fn, middleware.RequireAuth(h.signer),
-			middleware.RequireRole(domain.RoleHallOwner, domain.RoleAdmin))
+			middleware.RequireRole(domain.RoleHallOwner, domain.RoleAdmin, domain.RoleSuperAdmin))
 	}
 	mux.HandleFunc("GET /api/v1/facilities/{id}/cancellation-policies", h.listCancellation)
 	mux.Handle("POST /api/v1/facilities/{id}/cancellation-policies", owner(h.createCancellation))
