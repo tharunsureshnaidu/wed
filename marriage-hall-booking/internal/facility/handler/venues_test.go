@@ -24,7 +24,7 @@ func openVenueTestDB(t *testing.T) (context.Context, *pgxpool.Pool) {
 	if dbURL == "" {
 		t.Skip("set TEST_DATABASE_URL to run")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
 
 	pool, err := database.New(ctx, dbURL)
@@ -45,9 +45,21 @@ func acquireVenueCouponLock(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 	if err != nil {
 		t.Fatalf("failed to acquire lock connection: %v", err)
 	}
-	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(998877)`); err != nil {
-		conn.Release()
-		t.Fatalf("failed to acquire advisory lock: %v", err)
+	for {
+		var locked bool
+		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(998877)`).Scan(&locked); err != nil {
+			conn.Release()
+			t.Fatalf("failed to acquire advisory lock: %v", err)
+		}
+		if locked {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			conn.Release()
+			t.Fatalf("timed out waiting for advisory lock: %v", ctx.Err())
+		case <-time.After(25 * time.Millisecond):
+		}
 	}
 	t.Cleanup(func() {
 		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock(998877)`)

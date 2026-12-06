@@ -22,27 +22,40 @@ func TestAdminCouponSingleActiveLimit(t *testing.T) {
 	if dbURL == "" {
 		t.Skip("set TEST_DATABASE_URL to run")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
 
 	pool, err := database.New(ctx, dbURL)
 	if err != nil {
 		t.Skipf("Skipping live database test: unable to connect: %v", err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 
 	if err := database.Migrate(ctx, pool, migrations.FS, "."); err != nil {
 		t.Fatalf("failed to run migrations: %v", err)
 	}
 
 	// Serialize tests across packages that mutate platform-wide coupons.
+	// Use pg_try_advisory_lock polling so PostgreSQL's 5s lock_timeout cannot abort waits.
 	lockConn, err := pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("failed to acquire lock connection: %v", err)
 	}
-	if _, err := lockConn.Exec(ctx, `SELECT pg_advisory_lock(998877)`); err != nil {
-		lockConn.Release()
-		t.Fatalf("failed to acquire advisory lock: %v", err)
+	for {
+		var locked bool
+		if err := lockConn.QueryRow(ctx, `SELECT pg_try_advisory_lock(998877)`).Scan(&locked); err != nil {
+			lockConn.Release()
+			t.Fatalf("failed to acquire advisory lock: %v", err)
+		}
+		if locked {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			lockConn.Release()
+			t.Fatalf("timed out waiting for advisory lock: %v", ctx.Err())
+		case <-time.After(25 * time.Millisecond):
+		}
 	}
 	t.Cleanup(func() {
 		_, _ = lockConn.Exec(context.Background(), `SELECT pg_advisory_unlock(998877)`)
