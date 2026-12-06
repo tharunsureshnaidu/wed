@@ -2,9 +2,13 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -27,15 +31,15 @@ import (
 func (h *Handler) RegisterMedia(mux *http.ServeMux) {
 	owner := func(fn http.HandlerFunc) http.Handler {
 		return middleware.Chain(fn, middleware.RequireAuth(h.signer),
-			middleware.RequireRole(domain.RoleHallOwner, domain.RoleAdmin))
+			middleware.RequireRole(domain.RoleHallOwner, domain.RoleAdmin, domain.RoleSuperAdmin))
 	}
 	mux.Handle("POST /api/v1/facilities/{id}/images", owner(h.addImage))
-	mux.Handle("DELETE /api/v1/facilities/{id}/images/{childId}", owner(h.deleteImage))
-	mux.Handle("PUT /api/v1/facilities/{id}/images/{childId}/cover", owner(h.setCover))
 	mux.Handle("PUT /api/v1/facilities/{id}/images/reorder", owner(h.reorderImages))
+	mux.Handle("PUT /api/v1/facilities/{id}/images/{childId}/cover", owner(h.setCover))
+	mux.Handle("DELETE /api/v1/facilities/{id}/images/{childId}", owner(h.deleteImage))
 	mux.Handle("POST /api/v1/facilities/{id}/videos", owner(h.addVideo))
-	mux.Handle("DELETE /api/v1/facilities/{id}/videos/{childId}", owner(h.deleteVideo))
 	mux.Handle("PUT /api/v1/facilities/{id}/videos/reorder", owner(h.reorderVideos))
+	mux.Handle("DELETE /api/v1/facilities/{id}/videos/{childId}", owner(h.deleteVideo))
 	mux.Handle("POST /api/v1/facilities/{id}/block", owner(h.block))
 	mux.Handle("POST /api/v1/facilities/{id}/unblock", owner(h.unblock))
 }
@@ -69,6 +73,8 @@ func (h *Handler) addImage(w http.ResponseWriter, r *http.Request) {
 		}
 		var e validate.Errors
 		e.Required("url", req.URL)
+		// Served to every visitor as a src/href: http(s) only, never javascript:.
+		e.URL("url", &req.URL)
 		if len(e) > 0 {
 			response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
 			return
@@ -340,8 +346,18 @@ func (h *Handler) reorder(w http.ResponseWriter, r *http.Request, table string) 
 func (h *Handler) uploadPart(w http.ResponseWriter, r *http.Request, facilityID string,
 	kind storage.Kind, field string, queued *pendingUpload) (string, error) {
 
+	// Extend per-connection deadlines for large authenticated media uploads (up to 200MB videos)
+	// matching nginx's 300s proxy_read_timeout without weakening global server Slowloris defaults.
+	rc := http.NewResponseController(w)
+	uploadDeadline := time.Now().Add(5 * time.Minute)
+	_ = rc.SetReadDeadline(uploadDeadline)
+	_ = rc.SetWriteDeadline(uploadDeadline)
+
+	// One file at the kind's limit plus a megabyte of form; without this the
+	// part beyond maxMemory spills to disk with no bound at all.
+	r.Body = http.MaxBytesReader(w, r.Body, storage.Limit(kind)+1<<20)
 	if err := r.ParseMultipartForm(storage.Limit(kind)); err != nil {
-		response.Error(w, http.StatusBadRequest, "Malformed multipart body", "VALIDATION_ERROR")
+		response.Error(w, http.StatusBadRequest, "File is too large or the form is malformed", "VALIDATION_ERROR")
 		return "", err
 	}
 	files := r.MultipartForm.File[field]
@@ -426,6 +442,8 @@ func (h *Handler) addVideo(w http.ResponseWriter, r *http.Request) {
 		}
 		var e validate.Errors
 		e.Required("url", req.URL)
+		e.URL("url", &req.URL)
+		e.URL("thumbnailUrl", req.ThumbnailURL)
 		if len(e) > 0 {
 			response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
 			return
@@ -453,18 +471,96 @@ func (h *Handler) deleteVideo(w http.ResponseWriter, r *http.Request) {
 	h.deleteMedia(w, r, "facility_videos")
 }
 
-func (h *Handler) block(w http.ResponseWriter, r *http.Request)   { h.setStatus(w, r, "BLOCKED") }
-func (h *Handler) unblock(w http.ResponseWriter, r *http.Request) { h.setStatus(w, r, "APPROVED") }
+type blockFacilityReq struct {
+	Action string `json:"action"`
+}
 
-func (h *Handler) setStatus(w http.ResponseWriter, r *http.Request, status string) {
+func (h *Handler) block(w http.ResponseWriter, r *http.Request) {
 	facilityID, ok := h.requireOwner(w, r)
 	if !ok {
 		return
 	}
-	if _, err := h.repo.Pool().Exec(r.Context(),
-		`UPDATE facilities SET status = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
-		facilityID, status); err != nil {
+
+	var req blockFacilityReq
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			response.Error(w, http.StatusBadRequest, "Invalid JSON body", "VALIDATION_ERROR")
+			return
+		}
+	}
+
+	action := strings.ToUpper(strings.TrimSpace(req.Action))
+	switch action {
+	case "BLOCK":
+		h.setStatusForID(w, r, facilityID, "BLOCKED", "<> 'BLOCKED'")
+		return
+	case "UNBLOCK":
+		if !isAdminOrSuper(r.Context()) {
+			response.Error(w, http.StatusForbidden,
+				"Only an admin can unblock a listing", "UNBLOCK_ADMIN_ONLY")
+			return
+		}
+		h.setStatusForID(w, r, facilityID, "APPROVED", "= 'BLOCKED'")
+		return
+	case "":
+		if !isAdminOrSuper(r.Context()) {
+			h.setStatusForID(w, r, facilityID, "BLOCKED", "<> 'BLOCKED'")
+			return
+		}
+		var status string
+		err := h.repo.Pool().QueryRow(r.Context(),
+			`UPDATE facilities
+			    SET status = CASE WHEN status = 'BLOCKED' THEN 'APPROVED' ELSE 'BLOCKED' END,
+			        updated_at = CURRENT_TIMESTAMP
+			  WHERE id = $1 AND is_deleted = FALSE
+			  RETURNING status`, facilityID).Scan(&status)
+		if errors.Is(err, pgx.ErrNoRows) {
+			response.Error(w, http.StatusNotFound, "Facility not found", "FACILITY_NOT_FOUND")
+			return
+		}
+		if err != nil {
+			httpx.Fail(w, err)
+			return
+		}
+		response.OK(w, "Facility "+status, map[string]any{"id": facilityID, "status": status})
+	default:
+		response.Error(w, http.StatusBadRequest, "action must be BLOCK or UNBLOCK", "VALIDATION_ERROR")
+	}
+}
+
+// unblock is admin-only.
+func (h *Handler) unblock(w http.ResponseWriter, r *http.Request) {
+	if !isAdminOrSuper(r.Context()) {
+		response.Error(w, http.StatusForbidden,
+			"Only an admin can unblock a listing", "UNBLOCK_ADMIN_ONLY")
+		return
+	}
+	h.setStatus(w, r, "APPROVED", "= 'BLOCKED'")
+}
+
+// setStatus moves the facility to status only from a status matching from (a
+// fixed SQL fragment, never user input), so a no-op or wrong-state call is a
+// 409 rather than a silent overwrite.
+func (h *Handler) setStatus(w http.ResponseWriter, r *http.Request, status, from string) {
+	facilityID, ok := h.requireOwner(w, r)
+	if !ok {
+		return
+	}
+	h.setStatusForID(w, r, facilityID, status, from)
+}
+
+func (h *Handler) setStatusForID(w http.ResponseWriter, r *http.Request, facilityID, status, from string) {
+	tag, err := h.repo.Pool().Exec(r.Context(),
+		`UPDATE facilities SET status = $2, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = $1 AND is_deleted = FALSE AND COALESCE(status, 'APPROVED') `+from,
+		facilityID, status)
+	if err != nil {
 		httpx.Fail(w, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		response.Error(w, http.StatusConflict,
+			"Facility is not in a state that allows this", "INVALID_STATE")
 		return
 	}
 	response.OK(w, "Facility "+status, map[string]any{"id": facilityID, "status": status})

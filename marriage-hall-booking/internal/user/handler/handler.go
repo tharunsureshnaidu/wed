@@ -10,17 +10,35 @@ import (
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/jwt"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/middleware"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/response"
+	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/storage"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/validate"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/venuetype"
 )
 
+const maxAvatarBytes = 5 << 20 // 5 MiB
+
+var avatarTypes = map[string]string{
+	"image/jpeg": ".jpg",
+	"image/png":  ".png",
+	"image/webp": ".webp",
+}
+
 type Handler struct {
 	repo   *repository.Repo
 	signer *jwt.Signer
+	store  storage.Store
 }
 
 func New(repo *repository.Repo, signer *jwt.Signer) *Handler {
 	return &Handler{repo: repo, signer: signer}
+}
+
+// SetMediaStore attaches object/file storage for avatar uploads.
+func (h *Handler) SetMediaStore(store storage.Store) {
+	if h == nil {
+		return
+	}
+	h.store = store
 }
 
 func (h *Handler) Register(mux *http.ServeMux) {
@@ -30,21 +48,13 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	get("GET /api/v1/users/me", h.get)
 	get("GET /api/v1/users/me/dashboard", h.dashboard)
 	get("PUT /api/v1/users/me", h.update)
+	get("POST /api/v1/users/me/avatar", h.uploadAvatar)
+	get("DELETE /api/v1/users/me/avatar", h.deleteAvatar)
 	get("DELETE /api/v1/users/me", h.delete)
 	get("GET /api/v1/users/me/favourites", h.listFavourites)
 	get("POST /api/v1/users/me/favourites", h.toggleFavourite)
 	get("POST /api/v1/users/me/favourites/{facilityId}", h.addFavourite)
 	get("DELETE /api/v1/users/me/favourites/{facilityId}", h.removeFavourite)
-
-	// The Postman collection still has the pre-merge hotel/hall split. The Java
-	// controller unified them onto favourites/{facilityId}; these aliases keep
-	// the older collection working against the same storage.
-	get("POST /api/v1/users/me/favourites/hotels/{facilityId}", h.addFavourite)
-	get("DELETE /api/v1/users/me/favourites/hotels/{facilityId}", h.removeFavourite)
-	get("GET /api/v1/users/me/favourites/hotels", h.listHotelFavourites)
-	get("POST /api/v1/users/me/favourites/halls/{facilityId}", h.addFavourite)
-	get("DELETE /api/v1/users/me/favourites/halls/{facilityId}", h.removeFavourite)
-	get("GET /api/v1/users/me/favourites/halls", h.listHallFavourites)
 }
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
@@ -65,6 +75,7 @@ type updateReq struct {
 	FirstName string  `json:"firstName"`
 	LastName  *string `json:"lastName"`
 	Bio       *string `json:"bio"`
+	AvatarURL *string `json:"avatarUrl"`
 }
 
 func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
@@ -81,6 +92,18 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	if req.Bio != nil && len(*req.Bio) > 500 {
 		e = append(e, "Bio must be at most 500 characters")
 	}
+	if req.AvatarURL != nil {
+		trimmed := strings.TrimSpace(*req.AvatarURL)
+		if trimmed == "" {
+			req.AvatarURL = nil
+		} else {
+			*req.AvatarURL = trimmed
+			e.URL("avatarUrl", req.AvatarURL)
+			if len(*req.AvatarURL) > 500 {
+				e = append(e, "Avatar URL must be at most 500 characters")
+			}
+		}
+	}
 	if len(e) > 0 {
 		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
 		return
@@ -95,6 +118,12 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, err)
 		return
 	}
+	if req.AvatarURL != nil {
+		if err := h.repo.UpdateAvatar(r.Context(), userID, req.AvatarURL); err != nil && !errors.Is(err, repository.ErrNotFound) {
+			httpx.Fail(w, err)
+			return
+		}
+	}
 	p, err := h.repo.Get(r.Context(), userID)
 	if err != nil {
 		httpx.Fail(w, err)
@@ -103,12 +132,104 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	response.OK(w, "Profile updated successfully", p)
 }
 
+func (h *Handler) uploadAvatar(w http.ResponseWriter, r *http.Request) {
+	if h.store == nil {
+		response.Error(w, http.StatusServiceUnavailable, "Avatar storage is unavailable", "STORAGE_UNAVAILABLE")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxAvatarBytes+1<<20)
+	if err := r.ParseMultipartForm(maxAvatarBytes); err != nil {
+		response.Error(w, http.StatusBadRequest, "Avatar image is too large or form is malformed", "VALIDATION_ERROR")
+		return
+	}
+	file, fh, err := r.FormFile("avatar")
+	if err != nil {
+		file, fh, err = r.FormFile("image")
+	}
+	if err != nil {
+		response.Error(w, http.StatusBadRequest, "avatar image file is required", "INVALID_FILE")
+		return
+	}
+	defer file.Close()
+
+	if fh.Size <= 0 || fh.Size > maxAvatarBytes {
+		response.Error(w, http.StatusBadRequest, "Avatar must be between 1 byte and 5 MB", "VALIDATION_ERROR")
+		return
+	}
+	head := make([]byte, 512)
+	n, _ := file.Read(head)
+	ct := http.DetectContentType(head[:n])
+	ext, ok := avatarTypes[ct]
+	if !ok {
+		response.Error(w, http.StatusBadRequest, "Avatar must be a JPEG, PNG or WebP image", "INVALID_FILE")
+		return
+	}
+	if _, err := file.Seek(0, 0); err != nil {
+		response.Error(w, http.StatusBadRequest, "Could not read avatar file", "INVALID_FILE")
+		return
+	}
+
+	res, err := h.store.Put(r.Context(), storage.Upload{
+		Kind: storage.Image, Body: file, Size: fh.Size,
+		ContentType: ct, Ext: ext,
+	})
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+
+	userID, _ := middleware.UserID(r.Context())
+	if err := h.repo.UpdateAvatar(r.Context(), userID, &res.URL); err != nil {
+		_ = h.store.Delete(r.Context(), res.URL)
+		if errors.Is(err, repository.ErrNotFound) {
+			response.Error(w, http.StatusNotFound, "Profile not found", "PROFILE_NOT_FOUND")
+			return
+		}
+		httpx.Fail(w, err)
+		return
+	}
+	p, err := h.repo.Get(r.Context(), userID)
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	response.OK(w, "Avatar updated successfully", p)
+}
+
+func (h *Handler) deleteAvatar(w http.ResponseWriter, r *http.Request) {
+	userID, _ := middleware.UserID(r.Context())
+	current, err := h.repo.Get(r.Context(), userID)
+	if errors.Is(err, repository.ErrNotFound) {
+		response.Error(w, http.StatusNotFound, "Profile not found", "PROFILE_NOT_FOUND")
+		return
+	}
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	if err := h.repo.UpdateAvatar(r.Context(), userID, nil); err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	if h.store != nil && current.AvatarURL != nil && *current.AvatarURL != "" {
+		_ = h.store.Delete(r.Context(), *current.AvatarURL)
+	}
+	p, err := h.repo.Get(r.Context(), userID)
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	response.OK(w, "Avatar removed successfully", p)
+}
+
 func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserID(r.Context())
 	if err := h.repo.SoftDelete(r.Context(), userID); err != nil {
 		httpx.Fail(w, err)
 		return
 	}
+	// The refresh tokens died in SoftDelete; the access token in hand must too.
+	middleware.RevokeAccessTokens(r.Context(), userID)
 	response.OK(w, "Account deleted successfully", nil)
 }
 

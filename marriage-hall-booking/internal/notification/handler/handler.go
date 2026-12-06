@@ -46,10 +46,12 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	// to the caller, so an id from someone else's feed matches nothing.
 	mux.Handle("GET /api/v1/notifications", auth(http.HandlerFunc(h.list)))
 	mux.Handle("GET /api/v1/notifications/unread-count", auth(http.HandlerFunc(h.unreadCount)))
-	// PUT, not POST: marking read is idempotent and the app fires it on scroll.
+	// PUT (and PATCH alias): marking read is idempotent and clients may call either.
 	// read-all is registered before {id} so the literal wins the match.
 	mux.Handle("PUT /api/v1/notifications/read-all", auth(http.HandlerFunc(h.markAllRead)))
+	mux.Handle("PATCH /api/v1/notifications/read-all", auth(http.HandlerFunc(h.markAllRead)))
 	mux.Handle("PUT /api/v1/notifications/{id}/read", auth(http.HandlerFunc(h.markRead)))
+	mux.Handle("PATCH /api/v1/notifications/{id}/read", auth(http.HandlerFunc(h.markRead)))
 
 	// Location drives the radius targeting; the preference is how a user opts
 	// out of it without unregistering their device.

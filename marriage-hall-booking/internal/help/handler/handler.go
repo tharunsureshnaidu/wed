@@ -57,8 +57,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 		return middleware.Chain(fn, auth, middleware.RequireRole(domain.RoleSuperAdmin))
 	}
 
-	// Authenticated User Endpoint
+	// Authenticated User Endpoints
 	mux.Handle("POST /api/v1/help/messages", auth(http.HandlerFunc(h.submit)))
+	mux.Handle("GET /api/v1/help/messages", auth(http.HandlerFunc(h.listMine)))
 
 	// Super Admin Endpoints (ROLE_SUPER_ADMIN only)
 	mux.Handle("GET /api/v1/super-admin/help/messages", superAdmin(h.list))
@@ -91,6 +92,59 @@ func (h *Handler) submit(w http.ResponseWriter, r *http.Request) {
 		"/api/v1/help/messages/"+res.ID,
 		res,
 	)
+}
+
+// listMine returns paginated Help Center messages belonging strictly to the authenticated user.
+func (h *Handler) listMine(w http.ResponseWriter, r *http.Request) {
+	userID, ok := middleware.UserID(r.Context())
+	if !ok || userID <= 0 {
+		response.Error(w, http.StatusUnauthorized, "Authentication required", "UNAUTHORIZED")
+		return
+	}
+
+	page, size := httpx.Page(r)
+	if lStr := strings.TrimSpace(r.URL.Query().Get("limit")); lStr != "" {
+		l, err := strconv.Atoi(lStr)
+		if err != nil || l <= 0 {
+			response.Error(w, http.StatusBadRequest, "Invalid limit parameter", "VALIDATION_ERROR")
+			return
+		}
+		if l > 100 {
+			l = 100
+		}
+		size = l
+	}
+	if pStr := strings.TrimSpace(r.URL.Query().Get("page")); pStr != "" {
+		p, err := strconv.Atoi(pStr)
+		if err != nil || p < 0 {
+			response.Error(w, http.StatusBadRequest, "Invalid page parameter", "VALIDATION_ERROR")
+			return
+		}
+		page = p
+	}
+
+	filter := dto.HelpMessageFilter{
+		Page:      page,
+		Limit:     size,
+		UserID:    &userID,
+		SortBy:    "created_at",
+		SortOrder: "DESC",
+	}
+	if statusVal := strings.TrimSpace(r.URL.Query().Get("status")); statusVal != "" {
+		upper := strings.ToUpper(statusVal)
+		if !helpdomain.HelpCenterStatus(upper).Valid() {
+			response.Error(w, http.StatusBadRequest, "Status filter must be NEW or READ", "VALIDATION_ERROR")
+			return
+		}
+		filter.Status = &upper
+	}
+
+	paged, err := h.svc.ListAll(r.Context(), filter)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	response.OK(w, "Help center messages retrieved successfully", paged)
 }
 
 // list returns a paginated, searchable, and filterable list of Help Center messages for Super Admin.
