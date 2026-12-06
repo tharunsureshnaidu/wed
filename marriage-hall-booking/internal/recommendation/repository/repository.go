@@ -120,18 +120,18 @@ func (r *Repo) GetRecommendations(ctx context.Context, params dto.Recommendation
 		  AND NOT (f.id = ANY($3::uuid[]))
 	`
 
-	var allNearbyIDs []string
+	allNearbyIDs := make([]string, 0)
 	if nearbyTotal > 0 {
 		nearbyIDsQuery := `SELECT f.id::text` + facilityrepo.FacilityFrom + whereClause
 		nRows, err := r.db.Query(ctx, nearbyIDsQuery, args...)
 		if err == nil {
-			defer nRows.Close()
 			for nRows.Next() {
 				var nid string
 				if err := nRows.Scan(&nid); err == nil {
 					allNearbyIDs = append(allNearbyIDs, nid)
 				}
 			}
+			nRows.Close()
 		}
 	}
 

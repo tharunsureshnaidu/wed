@@ -38,6 +38,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 			middleware.RequireRole(domain.RoleAdmin))
 	}
 
+	mux.HandleFunc("GET /api/v1/support", h.get)
+
 	// Admin edits. GET here too, because the edit form needs the audit fields
 	// the public read deliberately omits.
 	mux.Handle("GET /api/v1/admin/support", admin(h.getAdmin))

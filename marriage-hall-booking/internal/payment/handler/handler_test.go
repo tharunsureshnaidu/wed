@@ -123,6 +123,43 @@ func TestNormalizeWebhookPayload(t *testing.T) {
 	if pFlat.OrderID != "ord_flat_1" || pFlat.Status != "SUCCESS" || pFlat.Amount != 7500.00 {
 		t.Errorf("flat payload normalized incorrectly: %+v", pFlat)
 	}
+	// 5. Numeric cf_payment_id (large integer) must preserve exact digits
+	numJSON := `{
+		"data": {
+			"order": {"order_id": "ord_num_1", "order_amount": 2500.50},
+			"payment": {"cf_payment_id": 51234567890123, "payment_status": "SUCCESS", "payment_amount": 2500.50}
+		},
+		"type": "PAYMENT_SUCCESS_WEBHOOK"
+	}`
+	pNum, err := normalizeWebhookPayload([]byte(numJSON))
+	if err != nil {
+		t.Fatalf("unexpected error normalizing numeric cf_payment_id: %v", err)
+	}
+	if pNum.PaymentID != "51234567890123" {
+		t.Errorf("got PaymentID %q, want 51234567890123", pNum.PaymentID)
+	}
+
+	// 6. REFUND_STATUS_WEBHOOK normalization
+	refundJSON := `{
+		"data": {
+			"refund": {
+				"order_id": "ord_ref_1",
+				"cf_refund_id": 9988776655,
+				"refund_status": "SUCCESS",
+				"refund_amount": 1500.00,
+				"status_description": "Refund processed"
+			}
+		},
+		"event_id": "evt_refund_1",
+		"type": "REFUND_STATUS_WEBHOOK"
+	}`
+	pRef, err := normalizeWebhookPayload([]byte(refundJSON))
+	if err != nil {
+		t.Fatalf("unexpected error normalizing refund webhook: %v", err)
+	}
+	if pRef.EventType != "REFUND_STATUS_WEBHOOK" || pRef.RefundID != "9988776655" || pRef.RefundStatus != "SUCCESS" {
+		t.Fatalf("refund webhook normalized incorrectly: %+v", pRef)
+	}
 }
 
 func TestWebhookHandler_SignatureVerification(t *testing.T) {
@@ -144,6 +181,24 @@ func TestWebhookHandler_SignatureVerification(t *testing.T) {
 		t.Errorf("got status %d, want %d", rec.Code, http.StatusUnauthorized)
 	}
 
+	// 1b. Payload containing "test" inside data.payment must NOT bypass HMAC verification
+	spoofed := []byte(`{"type":"TEST_NOTIFICATION","data":{"order":{"order_id":"test_order_1"},"payment":{"payment_status":"SUCCESS"}}}`)
+	reqSpoof := httptest.NewRequest(http.MethodPost, "/api/v1/payments/webhook", bytes.NewReader(spoofed))
+	recSpoof := httptest.NewRecorder()
+	h.webhook(recSpoof, reqSpoof)
+	if recSpoof.Code != http.StatusUnauthorized {
+		t.Errorf("spoofed data payload must require HMAC (401), got %d", recSpoof.Code)
+	}
+
+	// 1c. Default mock must reject magic signature unless explicitly allowed
+	reqMagic := httptest.NewRequest(http.MethodPost, "/api/v1/payments/webhook", bytes.NewReader([]byte(`{"order_id":"real_123"}`)))
+	reqMagic.Header.Set("x-webhook-signature", "mock-valid-signature")
+	recMagic := httptest.NewRecorder()
+	h.webhook(recMagic, reqMagic)
+	if recMagic.Code != http.StatusUnauthorized {
+		t.Errorf("default mock must reject mock-valid-signature (401), got %d", recMagic.Code)
+	}
+
 	// 2. Empty ping from dashboard should acknowledge with 200 OK
 	reqEmpty := httptest.NewRequest(http.MethodPost, "/api/v1/payments/webhook", bytes.NewReader([]byte(``)))
 	recEmpty := httptest.NewRecorder()
@@ -152,7 +207,7 @@ func TestWebhookHandler_SignatureVerification(t *testing.T) {
 		t.Errorf("empty ping got status %d, want 200", recEmpty.Code)
 	}
 
-	// 3. Test ping from dashboard should acknowledge with 200 OK
+	// 3. Test ping from dashboard without data payload should acknowledge with 200 OK
 	reqTestProbe := httptest.NewRequest(http.MethodPost, "/api/v1/payments/webhook", bytes.NewReader([]byte(`{"type":"TEST_NOTIFICATION"}`)))
 	recTestProbe := httptest.NewRecorder()
 	h.webhook(recTestProbe, reqTestProbe)
@@ -160,7 +215,8 @@ func TestWebhookHandler_SignatureVerification(t *testing.T) {
 		t.Errorf("test probe got status %d, want 200", recTestProbe.Code)
 	}
 
-	// 4. Request with valid mock signature but pending status acknowledges with 200
+	// 4. Request with valid mock signature (when enabled) and pending status acknowledges with 200
+	mockProvider.AllowMagicSignatures = true
 	pendingBody := []byte(`{
 		"data": {
 			"order": {"order_id": "ord_p1"},
@@ -174,6 +230,37 @@ func TestWebhookHandler_SignatureVerification(t *testing.T) {
 
 	if recPending.Code != http.StatusOK {
 		t.Errorf("got status %d, want %d", recPending.Code, http.StatusOK)
+	}
+}
+
+func TestPaymentReturnAndRefundSyncRoutes(t *testing.T) {
+	svc := service.New(nil, nil, "sec")
+	signer, _ := jwt.NewSigner("A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4Y5z6A7b8C9d0E1f2", time.Hour)
+	h := New(svc, signer)
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	// Default HTML return page escapes order_id safely
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/payments/return?order_id=ord_123", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on payment return, got %d", rec.Code)
+	}
+
+	// Configured PAYMENT_RETURN_URL redirects safely to allowlisted target
+	h.SetPaymentReturnURL("https://app.example.com/payments/return")
+	recRedir := httptest.NewRecorder()
+	mux.ServeHTTP(recRedir, httptest.NewRequest(http.MethodGet, "/payments/return?order_id=ord_123", nil))
+	if recRedir.Code != http.StatusFound || recRedir.Header().Get("Location") != "https://app.example.com/payments/return?order_id=ord_123" {
+		t.Fatalf("unexpected redirect: code=%d loc=%q", recRedir.Code, recRedir.Header().Get("Location"))
+	}
+
+	// Unauthenticated refund sync returns 401
+	recSync := httptest.NewRecorder()
+	mux.ServeHTTP(recSync, httptest.NewRequest(http.MethodPost, "/api/v1/refunds/123e4567-e89b-12d3-a456-426614174000/sync", nil))
+	if recSync.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated refund sync, got %d", recSync.Code)
 	}
 }
 

@@ -14,10 +14,10 @@ func (h *Handler) RegisterPolicyRoutes(mux *http.ServeMux) {
 	auth := middleware.RequireAuth(h.signer)
 	mux.Handle("GET /api/v1/payment-policies", auth(http.HandlerFunc(h.getPolicy)))
 	mux.Handle("PUT /api/v1/payment-policies", middleware.Chain(
-		http.HandlerFunc(h.upsertPolicy), auth, middleware.RequireRole(domain.RoleAdmin)))
+		http.HandlerFunc(h.upsertPolicy), auth, middleware.RequireRole(domain.RoleAdmin, domain.RoleSuperAdmin)))
 	mux.Handle("GET /api/v1/facilities/{facilityId}/payment-policy", auth(http.HandlerFunc(h.getFacilityPolicy)))
 	mux.Handle("PUT /api/v1/facilities/{facilityId}/payment-policy", middleware.Chain(
-		http.HandlerFunc(h.upsertFacilityPolicy), auth, middleware.RequireRole(domain.RoleAdmin, domain.RoleHallOwner)))
+		http.HandlerFunc(h.upsertFacilityPolicy), auth, middleware.RequireRole(domain.RoleAdmin, domain.RoleSuperAdmin, domain.RoleHallOwner)))
 }
 
 type policyRequest struct {
@@ -80,7 +80,7 @@ func (h *Handler) upsertFacilityPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID, _ := middleware.UserID(r.Context())
-	if !middleware.HasRole(r.Context(), domain.RoleAdmin) {
+	if !isAdminOrSuper(r) {
 		var ownerID int64
 		if err := h.svc.Pool().QueryRow(r.Context(), `SELECT owner_id FROM facilities WHERE id = $1 AND is_deleted = FALSE`, facilityID).Scan(&ownerID); err != nil {
 			response.Error(w, http.StatusNotFound, "Facility not found", "FACILITY_NOT_FOUND")

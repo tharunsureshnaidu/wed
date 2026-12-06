@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -30,10 +31,15 @@ import (
 func (h *Handler) RegisterMedia(mux *http.ServeMux) {
 	owner := func(fn http.HandlerFunc) http.Handler {
 		return middleware.Chain(fn, middleware.RequireAuth(h.signer),
-			middleware.RequireRole(domain.RoleHallOwner, domain.RoleAdmin))
+			middleware.RequireRole(domain.RoleHallOwner, domain.RoleAdmin, domain.RoleSuperAdmin))
 	}
 	mux.Handle("POST /api/v1/facilities/{id}/images", owner(h.addImage))
+	mux.Handle("PUT /api/v1/facilities/{id}/images/reorder", owner(h.reorderImages))
+	mux.Handle("PUT /api/v1/facilities/{id}/images/{childId}/cover", owner(h.setCover))
 	mux.Handle("DELETE /api/v1/facilities/{id}/images/{childId}", owner(h.deleteImage))
+	mux.Handle("POST /api/v1/facilities/{id}/videos", owner(h.addVideo))
+	mux.Handle("PUT /api/v1/facilities/{id}/videos/reorder", owner(h.reorderVideos))
+	mux.Handle("DELETE /api/v1/facilities/{id}/videos/{childId}", owner(h.deleteVideo))
 	mux.Handle("POST /api/v1/facilities/{id}/block", owner(h.block))
 	mux.Handle("POST /api/v1/facilities/{id}/unblock", owner(h.unblock))
 }
@@ -340,6 +346,13 @@ func (h *Handler) reorder(w http.ResponseWriter, r *http.Request, table string) 
 func (h *Handler) uploadPart(w http.ResponseWriter, r *http.Request, facilityID string,
 	kind storage.Kind, field string, queued *pendingUpload) (string, error) {
 
+	// Extend per-connection deadlines for large authenticated media uploads (up to 200MB videos)
+	// matching nginx's 300s proxy_read_timeout without weakening global server Slowloris defaults.
+	rc := http.NewResponseController(w)
+	uploadDeadline := time.Now().Add(5 * time.Minute)
+	_ = rc.SetReadDeadline(uploadDeadline)
+	_ = rc.SetWriteDeadline(uploadDeadline)
+
 	// One file at the kind's limit plus a megabyte of form; without this the
 	// part beyond maxMemory spills to disk with no bound at all.
 	r.Body = http.MaxBytesReader(w, r.Body, storage.Limit(kind)+1<<20)
@@ -482,9 +495,18 @@ func (h *Handler) block(w http.ResponseWriter, r *http.Request) {
 		h.setStatusForID(w, r, facilityID, "BLOCKED", "<> 'BLOCKED'")
 		return
 	case "UNBLOCK":
+		if !isAdminOrSuper(r.Context()) {
+			response.Error(w, http.StatusForbidden,
+				"Only an admin can unblock a listing", "UNBLOCK_ADMIN_ONLY")
+			return
+		}
 		h.setStatusForID(w, r, facilityID, "APPROVED", "= 'BLOCKED'")
 		return
 	case "":
+		if !isAdminOrSuper(r.Context()) {
+			h.setStatusForID(w, r, facilityID, "BLOCKED", "<> 'BLOCKED'")
+			return
+		}
 		var status string
 		err := h.repo.Pool().QueryRow(r.Context(),
 			`UPDATE facilities
@@ -508,7 +530,7 @@ func (h *Handler) block(w http.ResponseWriter, r *http.Request) {
 
 // unblock is admin-only.
 func (h *Handler) unblock(w http.ResponseWriter, r *http.Request) {
-	if !middleware.HasRole(r.Context(), domain.RoleAdmin) {
+	if !isAdminOrSuper(r.Context()) {
 		response.Error(w, http.StatusForbidden,
 			"Only an admin can unblock a listing", "UNBLOCK_ADMIN_ONLY")
 		return

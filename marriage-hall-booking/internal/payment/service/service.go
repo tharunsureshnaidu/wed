@@ -15,24 +15,53 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/singleflight"
 
 	bookingrepo "github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/booking/repository"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/apperr"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/logger"
 )
 
+type querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 type Service struct {
-	db       *pgxpool.Pool
-	books    *bookingrepo.Repo
-	secret   []byte
-	provider PaymentProvider
-	policy   Policy
-	OnPaid   func(ctx context.Context, bookingID, paymentID string, amount float64)
-	OnFailed func(ctx context.Context, bookingID, paymentID string, reason string)
+	db          *pgxpool.Pool
+	books       *bookingrepo.Repo
+	secret      []byte
+	provider    PaymentProvider
+	policy      Policy
+	allowMock   bool
+	createGroup singleflight.Group
+	OnPaid      func(ctx context.Context, bookingID, paymentID string, amount float64)
+	OnFailed    func(ctx context.Context, bookingID, paymentID string, reason string)
 }
 
 func New(db *pgxpool.Pool, books *bookingrepo.Repo, webhookSecret string) *Service {
-	return &Service{db: db, books: books, secret: []byte(webhookSecret), policy: DefaultPolicy(), provider: NewMockPaymentProvider()}
+	return &Service{
+		db:        db,
+		books:     books,
+		secret:    []byte(webhookSecret),
+		policy:    DefaultPolicy(),
+		provider:  NewMockPaymentProvider(),
+		allowMock: true,
+	}
+}
+
+// EnforceProduction disables mock provider fallbacks and verifies live gateway configuration.
+func (s *Service) EnforceProduction() error {
+	if s == nil {
+		return errors.New("payment service is nil")
+	}
+	s.allowMock = false
+	if s.isMock() {
+		return errors.New("payment service cannot use MockPaymentProvider in production")
+	}
+	if len(s.secret) == 0 {
+		return errors.New("payment service requires a non-empty webhook secret in production")
+	}
+	return nil
 }
 
 func (s *Service) SetCashfreeClient(provider PaymentProvider) {
@@ -79,10 +108,17 @@ func (s *Service) ComputeDueAmount(totalAmount, paidAmount float64) float64 {
 }
 
 func (s *Service) LoadPolicyForFacility(ctx context.Context, facilityID string) (Policy, error) {
+	if s == nil || s.db == nil {
+		return s.Policy(), nil
+	}
+	return s.loadPolicyForFacility(ctx, s.db, facilityID)
+}
+
+func (s *Service) loadPolicyForFacility(ctx context.Context, q querier, facilityID string) (Policy, error) {
 	if s == nil {
 		return DefaultPolicy(), nil
 	}
-	if strings.TrimSpace(facilityID) == "" {
+	if strings.TrimSpace(facilityID) == "" || q == nil {
 		return s.Policy(), nil
 	}
 
@@ -99,10 +135,10 @@ func (s *Service) LoadPolicyForFacility(ctx context.Context, facilityID string) 
 		       balance_due_hours_before_event, cancellation_window_hours,
 		       cancellation_penalty_percent
 		  FROM payment_policies
-		 WHERE facility_id = $1 AND scope = 'VENUE'
+		 WHERE facility_id = $1 AND scope = 'VENUE' AND is_active = TRUE
 		 ORDER BY updated_at DESC, id DESC
 		 LIMIT 1`
-	if err := s.db.QueryRow(ctx, query, facilityID).Scan(
+	if err := q.QueryRow(ctx, query, facilityID).Scan(
 		&advancePercent,
 		&minAdvanceAmount,
 		&maxAdvanceAmount,
@@ -120,12 +156,12 @@ func (s *Service) LoadPolicyForFacility(ctx context.Context, facilityID string) 
 		}.normalized(), nil
 	}
 
-	if err := s.db.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		SELECT advance_percent, min_advance_amount, max_advance_amount,
 		       balance_due_hours_before_event, cancellation_window_hours,
 		       cancellation_penalty_percent
 		  FROM payment_policies
-		 WHERE scope = 'MARKETPLACE' AND facility_id IS NULL
+		 WHERE scope = 'MARKETPLACE' AND facility_id IS NULL AND is_active = TRUE
 		 ORDER BY updated_at DESC, id DESC
 		 LIMIT 1`,
 	).Scan(&advancePercent,
@@ -149,20 +185,27 @@ func (s *Service) LoadPolicyForFacility(ctx context.Context, facilityID string) 
 }
 
 func (s *Service) LoadPolicyForBooking(ctx context.Context, bookingID string) (Policy, error) {
+	if s == nil || s.db == nil {
+		return s.Policy(), nil
+	}
+	return s.loadPolicyForBooking(ctx, s.db, bookingID)
+}
+
+func (s *Service) loadPolicyForBooking(ctx context.Context, q querier, bookingID string) (Policy, error) {
 	if s == nil {
 		return DefaultPolicy(), nil
 	}
-	if strings.TrimSpace(bookingID) == "" {
+	if strings.TrimSpace(bookingID) == "" || q == nil {
 		return s.Policy(), nil
 	}
 	var facilityID string
-	if err := s.db.QueryRow(ctx, `SELECT target_id FROM bookings WHERE id = $1 AND is_deleted = FALSE`, bookingID).Scan(&facilityID); err != nil {
+	if err := q.QueryRow(ctx, `SELECT target_id FROM bookings WHERE id = $1 AND is_deleted = FALSE`, bookingID).Scan(&facilityID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return s.Policy(), nil
 		}
 		return DefaultPolicy(), err
 	}
-	return s.LoadPolicyForFacility(ctx, facilityID)
+	return s.loadPolicyForFacility(ctx, q, facilityID)
 }
 
 type Payment struct {
@@ -184,30 +227,53 @@ type Payment struct {
 // Create opens a payment against a booking. The amount is the booking's own
 // outstanding balance - never a number supplied by the caller.
 //
-// One open order per booking: a double-tap or a second device gets the same
-// PENDING order back. Two orders each for the full balance could both be paid,
-// charging the customer twice. The booking row lock serialises the check.
+// External gateway HTTP calls execute outside any database transaction or row
+// lock so DB connection pool slots and row locks are never held across network I/O.
 func (s *Service) Create(ctx context.Context, userID int64, bookingID string) (*Payment, error) {
-	tx, err := s.db.Begin(ctx)
+	if s == nil {
+		return nil, apperr.Internal("PAYMENT_SERVICE_UNAVAILABLE", "Payment service is unavailable")
+	}
+	if !s.allowMock && s.isMock() {
+		return nil, apperr.Internal("PAYMENT_PROVIDER_UNAVAILABLE", "Payment gateway is not configured")
+	}
+
+	res, err, _ := s.createGroup.Do(bookingID, func() (any, error) {
+		return s.createOrderFlow(ctx, userID, bookingID)
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback(ctx)
+	return res.(*Payment), nil
+}
+
+func (s *Service) createOrderFlow(ctx context.Context, userID int64, bookingID string) (*Payment, error) {
+	const ret = ` id, booking_id, user_id, amount, currency, status, gateway,
+		           gateway_order_id, gateway_payment_id, payment_type, checkout_url, payment_session_id, created_at`
+
+	// Phase 1: short read transaction to validate booking, resolve policy, and reuse any existing open order.
+	tx1, err := s.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx1.Rollback(ctx)
 
 	var (
 		ownerID       int64
 		total, paid   float64
 		status        string
+		facilityID    string
 		customerEmail *string
 		customerPhone *string
 	)
-	if err := tx.QueryRow(ctx,
+	if err := tx1.QueryRow(ctx,
 		`SELECT b.user_id, b.total_amount, COALESCE(b.paid_amount,0), b.status,
-		        u.email, u.phone_number
+		        b.target_id,
+		        COALESCE(NULLIF(TRIM(u.email), ''), NULLIF(TRIM(b.guest_email), '')),
+		        COALESCE(NULLIF(TRIM(u.phone_number), ''), NULLIF(TRIM(b.guest_phone), ''))
 		   FROM bookings b
 		   JOIN users u ON u.id = b.user_id
-		  WHERE b.id = $1 AND b.is_deleted = FALSE FOR UPDATE OF b`, bookingID,
-	).Scan(&ownerID, &total, &paid, &status, &customerEmail, &customerPhone); errors.Is(err, pgx.ErrNoRows) {
+		  WHERE b.id = $1 AND b.is_deleted = FALSE`, bookingID,
+	).Scan(&ownerID, &total, &paid, &status, &facilityID, &customerEmail, &customerPhone); errors.Is(err, pgx.ErrNoRows) {
 		return nil, apperr.BadRequest("BOOKING_NOT_FOUND", "Booking not found")
 	} else if err != nil {
 		return nil, err
@@ -218,67 +284,44 @@ func (s *Service) Create(ctx context.Context, userID int64, bookingID string) (*
 	if status != "PENDING" && status != "CONFIRMED" {
 		return nil, apperr.Conflict("INVALID_STATE", "Booking is not awaiting payment")
 	}
-	due := total - paid
-	if due <= 0 {
-		return nil, apperr.Conflict("ALREADY_PAID", "Booking is already paid")
-	}
 
-	policy, err := s.LoadPolicyForBooking(ctx, bookingID)
+	policy, err := s.loadPolicyForFacility(ctx, tx1, facilityID)
 	if err != nil {
 		logger.Warn("payment: policy lookup failed, using default policy", "bookingId", bookingID, "err", err)
 		policy = DefaultPolicy()
 	}
-	if paid <= 0 {
-		due = policy.DueForBooking(total, 0)
-	} else {
-		due = policy.RemainingBalance(total, paid)
-	}
+	due, _ := computeDueAndType(policy, total, paid)
 	if due <= 0 {
 		return nil, apperr.Conflict("ALREADY_PAID", "Booking is already paid")
 	}
 
-	payType := "FULL"
-	if paid > 0 {
-		payType = "BALANCE"
-	} else if policy.AdvancePercent > 0 && policy.AdvancePercent < 100 {
-		payType = "ADVANCE"
-	}
-
-	const ret = ` id, booking_id, user_id, amount, currency, status, gateway,
-		           gateway_order_id, gateway_payment_id, payment_type, checkout_url, payment_session_id, created_at`
-	var p Payment
-	dest := []any{&p.ID, &p.BookingID, &p.UserID, &p.Amount, &p.Currency, &p.Status,
-		&p.Gateway, &p.GatewayOrderID, &p.GatewayPaymentID, &p.PaymentType, &p.CheckoutURL,
-		&p.PaymentSessionID, &p.CreatedAt}
-
-	if err := tx.QueryRow(ctx,
+	var existing Payment
+	if err := tx1.QueryRow(ctx,
 		`SELECT `+ret+` FROM payments WHERE booking_id = $1 AND status = 'PENDING' ORDER BY created_at DESC LIMIT 1`, bookingID,
-	).Scan(dest...); err == nil {
-		if strings.TrimSpace(p.PaymentSessionID) != "" && (p.Gateway != "MOCK" || s.isMock()) {
-			return &p, tx.Commit(ctx)
+	).Scan(paymentScanDest(&existing)...); err == nil {
+		if strings.TrimSpace(existing.PaymentSessionID) != "" && (existing.Gateway != "MOCK" || s.isMock()) {
+			if err := tx1.Commit(ctx); err != nil {
+				return nil, err
+			}
+			return &existing, nil
 		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
+	if err := tx1.Commit(ctx); err != nil {
+		return nil, err
+	}
 
+	emailStr := derefPtr(customerEmail)
+	phoneStr := derefPtr(customerPhone)
+
+	// Phase 2: call payment gateway OUTSIDE any DB transaction / row lock.
 	gateway := "MOCK"
 	gatewayOrderID := "order_" + randHex(12)
 	checkoutURL := ""
 	paymentSessionID := ""
 	if s.provider != nil {
-		providerOrder, err := s.provider.CreateOrder(ctx, bookingID, userID, due, "INR",
-			func() string {
-				if customerEmail == nil {
-					return ""
-				}
-				return *customerEmail
-			}(),
-			func() string {
-				if customerPhone == nil {
-					return ""
-				}
-				return *customerPhone
-			}())
+		providerOrder, err := s.provider.CreateOrder(ctx, bookingID, userID, due, "INR", emailStr, phoneStr)
 		if err != nil {
 			return nil, err
 		}
@@ -291,35 +334,119 @@ func (s *Service) Create(ctx context.Context, userID int64, bookingID string) (*
 		paymentSessionID = providerOrder.SessionID
 	}
 
-	if err := tx.QueryRow(ctx,
-		`INSERT INTO payments (booking_id, user_id, amount, currency, gateway, gateway_order_id, payment_type, checkout_url, payment_session_id)
-		 VALUES ($1, $2, $3, 'INR', $4, $5, $6, $7, $8)
-		 RETURNING `+ret,
-		bookingID, userID, due, gateway, gatewayOrderID, payType, checkoutURL, paymentSessionID,
-	).Scan(dest...); err != nil {
+	// Phase 3: fast write transaction under booking row lock, re-verifying state and deduplicating.
+	tx2, err := s.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx2.Rollback(ctx)
+
+	if err := tx2.QueryRow(ctx,
+		`SELECT status, total_amount, COALESCE(paid_amount,0), target_id
+		   FROM bookings WHERE id = $1 AND is_deleted = FALSE FOR UPDATE`, bookingID,
+	).Scan(&status, &total, &paid, &facilityID); errors.Is(err, pgx.ErrNoRows) {
+		return nil, apperr.BadRequest("BOOKING_NOT_FOUND", "Booking not found")
+	} else if err != nil {
+		return nil, err
+	}
+	if status != "PENDING" && status != "CONFIRMED" {
+		return nil, apperr.Conflict("INVALID_STATE", "Booking is not awaiting payment")
+	}
+	policyNow, err := s.loadPolicyForFacility(ctx, tx2, facilityID)
+	if err != nil {
+		policyNow = policy
+	}
+	dueNow, payTypeNow := computeDueAndType(policyNow, total, paid)
+	if dueNow <= 0 {
+		return nil, apperr.Conflict("ALREADY_PAID", "Booking is already paid")
+	}
+	// If booking balance changed while the external HTTP call was in flight, avoid persisting mismatched order amount.
+	if math.Abs(dueNow-due) > 0.01 {
+		return nil, apperr.Conflict("AMOUNT_CHANGED", "Booking payable amount changed; please retry payment")
+	}
+
+	var p Payment
+	if err := tx2.QueryRow(ctx,
+		`SELECT `+ret+` FROM payments WHERE booking_id = $1 AND status = 'PENDING' ORDER BY created_at DESC LIMIT 1`, bookingID,
+	).Scan(paymentScanDest(&p)...); err == nil {
+		if strings.TrimSpace(p.PaymentSessionID) != "" && (p.Gateway != "MOCK" || s.isMock()) {
+			if err := tx2.Commit(ctx); err != nil {
+				return nil, err
+			}
+			return &p, nil
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
 
-	p.Gateway = gateway
-	p.GatewayOrderID = &gatewayOrderID
-	p.PaymentType = payType
-	p.Currency = "INR"
-	p.Amount = due
-	p.CheckoutURL = checkoutURL
-	p.PaymentSessionID = paymentSessionID
-	if err := tx.Commit(ctx); err != nil {
+	err = tx2.QueryRow(ctx,
+		`INSERT INTO payments (booking_id, user_id, amount, currency, gateway, gateway_order_id, payment_type, checkout_url, payment_session_id)
+		 VALUES ($1, $2, $3, 'INR', $4, $5, $6, $7, $8)
+		 ON CONFLICT (booking_id) WHERE status = 'PENDING' DO NOTHING
+		 RETURNING `+ret,
+		bookingID, userID, dueNow, gateway, gatewayOrderID, payTypeNow, checkoutURL, paymentSessionID,
+	).Scan(paymentScanDest(&p)...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Another instance inserted a PENDING payment concurrently; return the winner.
+		if err := tx2.QueryRow(ctx,
+			`SELECT `+ret+` FROM payments WHERE booking_id = $1 AND status = 'PENDING' ORDER BY created_at DESC LIMIT 1`, bookingID,
+		).Scan(paymentScanDest(&p)...); err != nil {
+			return nil, err
+		}
+	} else if err != nil {
+		return nil, err
+	}
+
+	if err := tx2.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return &p, nil
 }
 
+func computeDueAndType(policy Policy, total, paid float64) (float64, string) {
+	var due float64
+	if paid <= 0 {
+		due = policy.DueForBooking(total, 0)
+	} else {
+		due = policy.RemainingBalance(total, paid)
+	}
+	if due <= 0 {
+		return 0, ""
+	}
+	payType := "FULL"
+	if paid > 0 {
+		payType = "BALANCE"
+	} else if policy.AdvancePercent > 0 && policy.AdvancePercent < 100 {
+		payType = "ADVANCE"
+	}
+	return due, payType
+}
+
+func paymentScanDest(p *Payment) []any {
+	return []any{
+		&p.ID, &p.BookingID, &p.UserID, &p.Amount, &p.Currency, &p.Status,
+		&p.Gateway, &p.GatewayOrderID, &p.GatewayPaymentID, &p.PaymentType,
+		&p.CheckoutURL, &p.PaymentSessionID, &p.CreatedAt,
+	}
+}
+
+func derefPtr(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
 type WebhookPayload struct {
-	EventID   string  `json:"eventId"`
-	OrderID   string  `json:"orderId"`
-	PaymentID string  `json:"paymentId"`
-	Status    string  `json:"status"`
-	Amount    float64 `json:"amount"`
-	Reason    string  `json:"reason"`
+	EventID      string  `json:"eventId"`
+	EventType    string  `json:"eventType,omitempty"`
+	OrderID      string  `json:"orderId"`
+	PaymentID    string  `json:"paymentId"`
+	Status       string  `json:"status"`
+	Amount       float64 `json:"amount"`
+	Reason       string  `json:"reason"`
+	RefundID     string  `json:"refundId,omitempty"`
+	RefundStatus string  `json:"refundStatus,omitempty"`
 }
 
 // VerifySignature checks the raw callback against the configured provider.
@@ -329,6 +456,9 @@ func (s *Service) VerifySignature(body []byte, signature string) bool {
 
 func (s *Service) VerifySignatureWithTimestamp(body []byte, signature, timestamp string) bool {
 	if s == nil {
+		return false
+	}
+	if !s.allowMock && s.isMock() {
 		return false
 	}
 	if s.provider != nil {
@@ -348,16 +478,10 @@ func (s *Service) VerifySignatureWithTimestamp(body []byte, signature, timestamp
 }
 
 // HandleWebhook applies a gateway callback exactly once.
-//
-// The UNIQUE event_id insert is the idempotency guard: a gateway that retries a
-// delivery (they all do) hits a duplicate key and the event is ignored rather
-// than crediting the booking twice.
-//
-// The insert is inside the transaction that applies the payment. Committed on
-// its own first, a transient failure later on rolled the work back but kept the
-// event row, so the gateway's retry was told "already processed" - the money
-// taken, the booking never credited.
 func (s *Service) HandleWebhook(ctx context.Context, raw []byte, p WebhookPayload) error {
+	if strings.EqualFold(p.EventType, "REFUND_STATUS_WEBHOOK") {
+		return s.handleRefundWebhook(ctx, p)
+	}
 	if p.EventID == "" || p.OrderID == "" {
 		return apperr.BadRequest("INVALID_WEBHOOK", "eventId and orderId are required")
 	}
@@ -402,12 +526,12 @@ func (s *Service) HandleWebhook(ctx context.Context, raw []byte, p WebhookPayloa
 			    updated_at = CURRENT_TIMESTAMP WHERE id = $1`, paymentID, p.PaymentID); err != nil {
 			return err
 		}
-		var wasStatus string
+		var wasStatus, facilityID string
 		var total, paid float64
 		if err := tx.QueryRow(ctx,
-			`SELECT status, total_amount, COALESCE(paid_amount,0) FROM bookings WHERE id = $1 FOR UPDATE`,
+			`SELECT status, total_amount, COALESCE(paid_amount,0), target_id FROM bookings WHERE id = $1 FOR UPDATE`,
 			bookingID,
-		).Scan(&wasStatus, &total, &paid); err != nil {
+		).Scan(&wasStatus, &total, &paid, &facilityID); err != nil {
 			return err
 		}
 		if paid+amount > total {
@@ -419,12 +543,20 @@ func (s *Service) HandleWebhook(ctx context.Context, raw []byte, p WebhookPayloa
 			logger.Error("payment: received for a booking that has ended - refund due",
 				"bookingId", bookingID, "paymentId", paymentID, "status", wasStatus, "amount", amount)
 		}
+
+		policy, err := s.loadPolicyForFacility(ctx, tx, facilityID)
+		if err != nil {
+			logger.Warn("payment: policy lookup failed in webhook, using default policy", "bookingId", bookingID, "err", err)
+			policy = DefaultPolicy()
+		}
+		confirmThreshold := policy.DueForBooking(total, 0)
+
 		if _, err := tx.Exec(ctx,
 			`UPDATE bookings SET paid_amount = paid_amount + $2,
-			    status = CASE WHEN $3 AND (paid_amount + $2) >= ROUND(total_amount * 0.25, 2) THEN 'CONFIRMED' ELSE status END,
-			    expires_at = CASE WHEN $3 AND (paid_amount + $2) >= ROUND(total_amount * 0.25, 2) THEN NULL ELSE expires_at END,
+			    status = CASE WHEN $3 AND ROUND(paid_amount + $2, 2) >= $4 THEN 'CONFIRMED' ELSE status END,
+			    expires_at = CASE WHEN $3 AND ROUND(paid_amount + $2, 2) >= $4 THEN NULL ELSE expires_at END,
 			    updated_at = CURRENT_TIMESTAMP
-			 WHERE id = $1`, bookingID, amount, live); err != nil {
+			 WHERE id = $1`, bookingID, amount, live, confirmThreshold); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx,
@@ -460,30 +592,127 @@ func (s *Service) HandleWebhook(ctx context.Context, raw []byte, p WebhookPayloa
 	return nil
 }
 
+func (s *Service) handleRefundWebhook(ctx context.Context, p WebhookPayload) error {
+	if p.EventID == "" || p.RefundID == "" {
+		return apperr.BadRequest("INVALID_WEBHOOK", "eventId and refundId are required")
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	payload, _ := json.Marshal(p)
+	tag, err := tx.Exec(ctx,
+		`INSERT INTO payment_webhook_events (event_id, payload) VALUES ($1, $2)
+		 ON CONFLICT (event_id) DO NOTHING`, p.EventID, payload)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil
+	}
+
+	var refundRowID, paymentID, refundStatus, bookingID string
+	var refundAmount float64
+	if err := tx.QueryRow(ctx,
+		`SELECT r.id, r.payment_id, r.status, r.amount, p.booking_id
+		   FROM refunds r
+		   JOIN payments p ON p.id = r.payment_id
+		  WHERE r.gateway_refund_id = $1
+		  FOR UPDATE OF r`, p.RefundID,
+	).Scan(&refundRowID, &paymentID, &refundStatus, &refundAmount, &bookingID); errors.Is(err, pgx.ErrNoRows) {
+		logger.Info("refund webhook: refund not found in database", "refundId", p.RefundID)
+		return nil
+	} else if err != nil {
+		return err
+	}
+
+	if refundStatus == "PENDING" {
+		switch strings.ToUpper(strings.TrimSpace(p.RefundStatus)) {
+		case "SUCCESS":
+			if err := applyRefundSuccessTx(ctx, tx, refundRowID, paymentID, bookingID, refundAmount, p.RefundID); err != nil {
+				return err
+			}
+		case "FAILED", "CANCELLED":
+			if _, err := tx.Exec(ctx,
+				`UPDATE refunds SET status = 'FAILED', updated_at = CURRENT_TIMESTAMP WHERE id = $1`, refundRowID); err != nil {
+				return err
+			}
+		}
+	}
+
+	if _, err := tx.Exec(ctx,
+		`UPDATE payment_webhook_events SET processed = TRUE WHERE event_id = $1`, p.EventID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func applyRefundSuccessTx(ctx context.Context, tx pgx.Tx, refundID, paymentID, bookingID string, amount float64, gatewayRefundID string) error {
+	var paid float64
+	if err := tx.QueryRow(ctx,
+		`SELECT amount FROM payments WHERE id = $1 FOR UPDATE`, paymentID,
+	).Scan(&paid); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(ctx,
+		`UPDATE refunds SET status = 'SUCCESS', gateway_refund_id = COALESCE(NULLIF($2, ''), gateway_refund_id),
+		    updated_at = CURRENT_TIMESTAMP WHERE id = $1`, refundID, gatewayRefundID); err != nil {
+		return err
+	}
+
+	var totalRefunded float64
+	if err := tx.QueryRow(ctx,
+		`SELECT COALESCE(SUM(amount), 0) FROM refunds WHERE payment_id = $1 AND status = 'SUCCESS'`, paymentID,
+	).Scan(&totalRefunded); err != nil {
+		return err
+	}
+
+	newStatus := "PARTIALLY_REFUNDED"
+	if roundCurrency(totalRefunded) >= roundCurrency(paid) {
+		newStatus = "REFUNDED"
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE payments SET status = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1`, paymentID, newStatus); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE bookings SET paid_amount = GREATEST(paid_amount - $2, 0), updated_at = CURRENT_TIMESTAMP WHERE id = $1`, bookingID, amount); err != nil {
+		return err
+	}
+	return nil
+}
+
 // Refund issues a refund against a successful payment. The total refunded can
 // never exceed what was paid.
 //
-// Only the owner of the venue the payment was for, or an admin, may refund it.
-// The route admits any ROLE_HALL_OWNER, and without this check one vendor
-// could refund every other vendor's customers.
+// Uses a two-phase pending-refund reservation so the DB row lock is never held
+// across the Cashfree HTTP call.
 func (s *Service) Refund(ctx context.Context, paymentID string, amount float64, reason string, callerID int64, isAdmin bool) (string, error) {
 	if amount <= 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
 		return "", apperr.BadRequest("INVALID_AMOUNT", "Refund amount must be positive")
 	}
-	if _, err := s.db.Exec(ctx, "SELECT 1"); err != nil {
-		return "", err
+	if s == nil || s.db == nil {
+		return "", apperr.Internal("PAYMENT_SERVICE_UNAVAILABLE", "Payment service is unavailable")
 	}
+	if !s.allowMock && s.isMock() {
+		return "", apperr.Internal("PAYMENT_PROVIDER_UNAVAILABLE", "Payment gateway is not configured")
+	}
+	amount = roundCurrency(amount)
 
-	tx, err := s.db.Begin(ctx)
+	// Phase 1: short tx to validate authorization/balance and reserve a PENDING refund row.
+	tx1, err := s.db.Begin(ctx)
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback(ctx)
+	defer tx1.Rollback(ctx)
 
 	var paid float64
 	var status, bookingID, gateway, gatewayOrderID string
 	var venueOwner int64
-	if err := tx.QueryRow(ctx,
+	if err := tx1.QueryRow(ctx,
 		`SELECT p.amount, p.status, p.booking_id, f.owner_id, p.gateway,
 		        COALESCE(p.gateway_order_id,'')
 		   FROM payments p
@@ -503,22 +732,41 @@ func (s *Service) Refund(ctx context.Context, paymentID string, amount float64, 
 	}
 
 	var alreadyRefunded float64
-	if err := tx.QueryRow(ctx,
+	if err := tx1.QueryRow(ctx,
 		`SELECT COALESCE(sum(amount),0) FROM refunds WHERE payment_id = $1 AND status <> 'FAILED'`, paymentID,
 	).Scan(&alreadyRefunded); err != nil {
 		return "", err
 	}
-	if alreadyRefunded+amount > paid {
+	if roundCurrency(alreadyRefunded+amount) > roundCurrency(paid) {
 		return "", apperr.BadRequest("REFUND_EXCEEDS_PAYMENT", "Refund would exceed the amount paid")
 	}
 
 	merchantRefundID := "rfnd_" + randHex(12)
+	var refundID string
+	if err := tx1.QueryRow(ctx,
+		`INSERT INTO refunds (payment_id, amount, reason, status, gateway_refund_id)
+		 VALUES ($1, $2, $3, 'PENDING', $4) RETURNING id`,
+		paymentID, amount, reason, merchantRefundID,
+	).Scan(&refundID); err != nil {
+		return "", err
+	}
+	if err := tx1.Commit(ctx); err != nil {
+		return "", err
+	}
+
+	// Phase 2: call Cashfree OUTSIDE any DB transaction / row lock.
 	gatewayRefundID := merchantRefundID
 	gatewayRefundStatus := "SUCCESS"
 	if s.provider != nil && gateway == "CASHFREE" {
-		providerRefund, err := s.provider.Refund(ctx, gatewayOrderID, merchantRefundID, amount, "INR", reason)
-		if err != nil {
-			return "", err
+		providerRefund, callErr := s.provider.Refund(ctx, gatewayOrderID, merchantRefundID, amount, "INR", reason)
+		if callErr != nil {
+			var ae *apperr.Error
+			// Only mark FAILED if gateway explicitly rejected the request; on timeout/5xx keep PENDING for reconciliation.
+			if errors.As(callErr, &ae) && ae.Code == "PAYMENT_GATEWAY_REJECTED" {
+				_, _ = s.db.Exec(ctx,
+					`UPDATE refunds SET status = 'FAILED', updated_at = CURRENT_TIMESTAMP WHERE id = $1`, refundID)
+			}
+			return "", callErr
 		}
 		if providerRefund != nil {
 			if strings.TrimSpace(providerRefund.RefundID) != "" {
@@ -535,33 +783,106 @@ func (s *Service) Refund(ctx context.Context, paymentID string, amount float64, 
 		}
 	}
 
-	var refundID string
-	if err := tx.QueryRow(ctx,
-		`INSERT INTO refunds (payment_id, amount, reason, status, gateway_refund_id)
-		 VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-		paymentID, amount, reason, gatewayRefundStatus, gatewayRefundID,
-	).Scan(&refundID); err != nil {
+	// Phase 3: short tx to finalize refund status and adjust payment/booking totals if SUCCESS.
+	tx2, err := s.db.Begin(ctx)
+	if err != nil {
 		return "", err
 	}
+	defer tx2.Rollback(ctx)
 
-	if gatewayRefundStatus == "SUCCESS" {
-		newStatus := "PARTIALLY_REFUNDED"
-		if alreadyRefunded+amount >= paid {
-			newStatus = "REFUNDED"
-		}
-		if _, err := tx.Exec(ctx,
-			`UPDATE payments SET status = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1`, paymentID, newStatus); err != nil {
+	switch gatewayRefundStatus {
+	case "SUCCESS":
+		if err := applyRefundSuccessTx(ctx, tx2, refundID, paymentID, bookingID, amount, gatewayRefundID); err != nil {
 			return "", err
 		}
+	default:
+		if _, err := tx2.Exec(ctx,
+			`UPDATE refunds SET status = $2, gateway_refund_id = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+			refundID, gatewayRefundStatus, gatewayRefundID); err != nil {
+			return "", err
+		}
+	}
+	if err := tx2.Commit(ctx); err != nil {
+		return "", err
+	}
+	return refundID, nil
+}
+
+// SyncRefund reconciles a PENDING refund against the payment gateway.
+func (s *Service) SyncRefund(ctx context.Context, refundID string, callerID int64, isAdmin bool) (string, error) {
+	if s == nil || s.db == nil {
+		return "", apperr.Internal("PAYMENT_SERVICE_UNAVAILABLE", "Payment service is unavailable")
+	}
+
+	var (
+		paymentID, bookingID, status, gateway, gatewayOrderID, gatewayRefundID string
+		amount                                                                 float64
+		venueOwner                                                             int64
+	)
+	if err := s.db.QueryRow(ctx,
+		`SELECT r.payment_id, p.booking_id, r.status, r.amount, p.gateway,
+		        COALESCE(p.gateway_order_id,''), COALESCE(r.gateway_refund_id,''), f.owner_id
+		   FROM refunds r
+		   JOIN payments p ON p.id = r.payment_id
+		   JOIN bookings b ON b.id = p.booking_id
+		   JOIN facilities f ON f.id = b.target_id
+		  WHERE r.id = $1`, refundID,
+	).Scan(&paymentID, &bookingID, &status, &amount, &gateway, &gatewayOrderID, &gatewayRefundID, &venueOwner); errors.Is(err, pgx.ErrNoRows) {
+		return "", apperr.BadRequest("REFUND_NOT_FOUND", "Refund not found")
+	} else if err != nil {
+		return "", err
+	}
+	if !isAdmin && venueOwner != callerID {
+		return "", apperr.BadRequest("REFUND_NOT_FOUND", "Refund not found")
+	}
+	if status != "PENDING" || s.provider == nil || gateway != "CASHFREE" || gatewayOrderID == "" || gatewayRefundID == "" {
+		return status, nil
+	}
+
+	pr, err := s.provider.GetRefundStatus(ctx, gatewayOrderID, gatewayRefundID)
+	if err != nil {
+		return "", err
+	}
+	nextStatus := "PENDING"
+	if pr != nil {
+		switch strings.ToUpper(strings.TrimSpace(pr.Status)) {
+		case "SUCCESS":
+			nextStatus = "SUCCESS"
+		case "FAILED", "CANCELLED":
+			nextStatus = "FAILED"
+		}
+	}
+	if nextStatus == "PENDING" {
+		return "PENDING", nil
+	}
+
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+
+	var currentStatus string
+	if err := tx.QueryRow(ctx, `SELECT status FROM refunds WHERE id = $1 FOR UPDATE`, refundID).Scan(&currentStatus); err != nil {
+		return "", err
+	}
+	if currentStatus != "PENDING" {
+		return currentStatus, tx.Commit(ctx)
+	}
+	if nextStatus == "SUCCESS" {
+		if err := applyRefundSuccessTx(ctx, tx, refundID, paymentID, bookingID, amount, pr.RefundID); err != nil {
+			return "", err
+		}
+	} else {
 		if _, err := tx.Exec(ctx,
-			`UPDATE bookings SET paid_amount = GREATEST(paid_amount - $2, 0), updated_at = CURRENT_TIMESTAMP WHERE id = $1`, bookingID, amount); err != nil {
+			`UPDATE refunds SET status = 'FAILED', updated_at = CURRENT_TIMESTAMP WHERE id = $1`, refundID); err != nil {
 			return "", err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return "", err
 	}
-	return refundID, nil
+	return nextStatus, nil
 }
 
 func (s *Service) UpsertPolicy(ctx context.Context, scope, facilityID string, policy Policy) (Policy, error) {
@@ -582,7 +903,7 @@ func (s *Service) UpsertPolicy(ctx context.Context, scope, facilityID string, po
 			INSERT INTO payment_policies (scope, facility_id, advance_percent, min_advance_amount, max_advance_amount,
 				balance_due_hours_before_event, cancellation_window_hours, cancellation_penalty_percent, is_active, updated_at)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, CURRENT_TIMESTAMP)
-			ON CONFLICT (scope, facility_id) DO UPDATE SET
+			ON CONFLICT (scope, facility_id) WHERE scope = 'VENUE' AND facility_id IS NOT NULL DO UPDATE SET
 				advance_percent = EXCLUDED.advance_percent,
 				min_advance_amount = EXCLUDED.min_advance_amount,
 				max_advance_amount = EXCLUDED.max_advance_amount,
@@ -602,7 +923,7 @@ func (s *Service) UpsertPolicy(ctx context.Context, scope, facilityID string, po
 			INSERT INTO payment_policies (scope, facility_id, advance_percent, min_advance_amount, max_advance_amount,
 				balance_due_hours_before_event, cancellation_window_hours, cancellation_penalty_percent, is_active, updated_at)
 			VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, TRUE, CURRENT_TIMESTAMP)
-			ON CONFLICT (scope, facility_id) DO UPDATE SET
+			ON CONFLICT (scope) WHERE scope = 'MARKETPLACE' AND facility_id IS NULL DO UPDATE SET
 				advance_percent = EXCLUDED.advance_percent,
 				min_advance_amount = EXCLUDED.min_advance_amount,
 				max_advance_amount = EXCLUDED.max_advance_amount,

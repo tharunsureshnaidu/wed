@@ -55,16 +55,24 @@ func New(repo *repository.Repo, signer *jwt.Signer, media storage.Store) *Handle
 	}
 }
 
+func isAdminOrSuper(ctx context.Context) bool {
+	return middleware.HasRole(ctx, domain.RoleAdmin) || middleware.HasRole(ctx, domain.RoleSuperAdmin)
+}
+
 func (h *Handler) Register(mux *http.ServeMux) {
 	auth := middleware.RequireAuth(h.signer)
 	owner := func(fn http.HandlerFunc) http.Handler {
 		return middleware.Chain(fn, auth,
-			middleware.RequireRole(domain.RoleHallOwner, domain.RoleAdmin))
+			middleware.RequireRole(domain.RoleHallOwner, domain.RoleAdmin, domain.RoleSuperAdmin))
 	}
 
 	// The detail is public, but knows its caller so an owner can still open
 	// their own BLOCKED or REJECTED listing.
 	detail := middleware.OptionalAuth(h.signer)(http.HandlerFunc(h.get))
+
+	// Owner listings (literal paths registered before /{id} patterns).
+	mux.Handle("GET /api/v1/hotels/my-hotels", owner(h.myHotels))
+	mux.Handle("GET /api/v1/halls/my-halls", owner(h.myHalls))
 
 	// Public reads.
 	mux.HandleFunc("GET /api/v1/venues", h.listVenues)
@@ -83,6 +91,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	// (a visitor picks an occasion before signing up); setting the list is the
 	// owner's, via requireOwner inside the handler.
 	mux.HandleFunc("GET /api/v1/events", h.listEventTypes)
+	mux.HandleFunc("GET /api/v1/facilities/{id}/events", h.getFacilityEvents)
 	mux.Handle("PUT /api/v1/facilities/{id}/events", owner(h.setFacilityEvents))
 
 	// Per-venue FAQs. The read is public and also embedded in the detail
@@ -99,7 +108,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/halls", owner(h.createHall))
 	mux.Handle("POST /api/v1/hotels", owner(h.createHotel))
 	mux.Handle("PUT /api/v1/hotels/{id}", owner(h.update))
+	mux.Handle("PUT /api/v1/halls/{id}", owner(h.update))
 	mux.Handle("DELETE /api/v1/halls/{id}", owner(h.delete))
+	mux.Handle("DELETE /api/v1/hotels/{id}", owner(h.delete))
 	mux.Handle("POST /api/v1/facilities/{id}/amenities/{amenityId}", owner(h.addAmenity))
 	mux.Handle("DELETE /api/v1/facilities/{id}/amenities/{amenityId}", owner(h.removeAmenity))
 }
@@ -127,7 +138,7 @@ func (h *Handler) requireOwner(w http.ResponseWriter, r *http.Request) (string, 
 	// HasRole, not Role: Role returns only the primary role, so an admin whose
 	// token lists ROLE_ADMIN second was refused access to a facility they are
 	// entitled to edit.
-	if ownerID != userID && !middleware.HasRole(r.Context(), domain.RoleAdmin) {
+	if ownerID != userID && !isAdminOrSuper(r.Context()) {
 		response.Error(w, http.StatusForbidden, "You do not own this facility", "NOT_FACILITY_OWNER")
 		return "", false
 	}

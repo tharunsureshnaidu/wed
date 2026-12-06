@@ -10,8 +10,11 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/api ./cmd/api && \
     CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/worker ./cmd/worker
 
 FROM alpine:3.22
+# ca-certificates: required for outbound TLS (Cashfree PG, Google OAuth, S3, Twilio, WhatsApp, FCM).
 # tzdata: time zones are resolved at runtime; wget (busybox) serves the healthcheck.
-RUN apk add --no-cache tzdata && adduser -D -u 10001 app
+RUN apk add --no-cache ca-certificates tzdata && \
+    update-ca-certificates && \
+    adduser -D -u 10001 app
 WORKDIR /app
 COPY --from=build /out/api /out/worker ./
 # Created here so the named volume inherits app's ownership on first mount.

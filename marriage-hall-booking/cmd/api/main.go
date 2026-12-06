@@ -217,14 +217,21 @@ func main() {
 	}
 	paymentSvc := paymentservice.New(db, bookings, cfg.WebhookSecret)
 	if cfg.CashfreeClientID != "" && cfg.CashfreeClientSecret != "" {
-		paymentSvc.SetCashfreeClient(paymentservice.NewCashfreeClient(
+		cfClient := paymentservice.NewCashfreeClient(
 			cfg.CashfreeEnv,
 			cfg.CashfreeClientID,
 			cfg.CashfreeClientSecret,
 			cfg.CashfreeWebhookSecret,
 			cfg.CashfreeBaseURL,
 			cfg.PublicBaseURL,
-		))
+		)
+		cfClient.SetPaymentReturnURL(cfg.PaymentReturnURL)
+		paymentSvc.SetCashfreeClient(cfClient)
+	}
+	if config.IsProduction() {
+		if err := paymentSvc.EnforceProduction(); err != nil {
+			logger.Fatal("payment configuration unsafe for production", logger.Err(err))
+		}
 	}
 
 	paymentSvc.OnPaid = func(ctx context.Context, bookingID, paymentID string, amount float64) {
@@ -240,7 +247,6 @@ func main() {
 	probes := health.NewHandler(db, rdb)
 	probes.Register(mux)
 	authhandler.New(authSvc, signer).Register(mux)
-	userhandler.New(profiles, signer).Register(mux)
 	// S3 when AWS_S3_BUCKET is set, local disk otherwise. A configured bucket
 	// that fails to initialise stops start-up rather than silently falling back
 	// to a container filesystem that loses every upload on redeploy.
@@ -248,6 +254,9 @@ func main() {
 	if err != nil {
 		logger.Fatal("media storage unavailable", logger.Err(err))
 	}
+	uh := userhandler.New(profiles, signer)
+	uh.SetMediaStore(media)
+	uh.Register(mux)
 
 	fh := facilityhandler.New(facilities, signer, media)
 	// With Kafka configured, media uploads are queued for the worker instead of
@@ -313,8 +322,10 @@ func main() {
 	// events.Publisher.Local.
 	publisher.Local = consumer.New(notifier, db).Handle
 	notifyhandler.New(notifier, signer).Register(mux)
-	paymenthandler.New(paymentSvc, signer).Register(mux)
-	paymenthandler.New(paymentSvc, signer).RegisterPolicyRoutes(mux)
+	payHandler := paymenthandler.New(paymentSvc, signer)
+	payHandler.SetPaymentReturnURL(cfg.PaymentReturnURL)
+	payHandler.Register(mux)
+	payHandler.RegisterPolicyRoutes(mux)
 	vendorhandler.New(db, signer).Register(mux)
 	quotehandler.New(db, signer, bookingSvc).Register(mux)
 

@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,10 +11,132 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/facility/repository"
+	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/migrations"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/database"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/jwt"
 )
+
+func openVenueTestDB(t *testing.T) (context.Context, *pgxpool.Pool) {
+	t.Helper()
+	dbURL := os.Getenv("TEST_DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("set TEST_DATABASE_URL to run")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+
+	pool, err := database.New(ctx, dbURL)
+	if err != nil {
+		t.Skipf("Skipping live database test: unable to connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	if err := database.Migrate(ctx, pool, migrations.FS, "."); err != nil {
+		t.Fatalf("failed to run migrations: %v", err)
+	}
+	return ctx, pool
+}
+
+func acquireVenueCouponLock(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("failed to acquire lock connection: %v", err)
+	}
+	for {
+		var locked bool
+		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(998877)`).Scan(&locked); err != nil {
+			conn.Release()
+			t.Fatalf("failed to acquire advisory lock: %v", err)
+		}
+		if locked {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			conn.Release()
+			t.Fatalf("timed out waiting for advisory lock: %v", ctx.Err())
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock(998877)`)
+		conn.Release()
+	})
+}
+
+func hideActivePlatformCoupons(t *testing.T, ctx context.Context, pool *pgxpool.Pool, exceptCode string) {
+	t.Helper()
+	rows, err := pool.Query(ctx,
+		`SELECT id::text FROM coupons WHERE facility_type IS NOT NULL AND is_deleted = FALSE AND is_active = TRUE AND code <> $1`,
+		exceptCode)
+	if err != nil {
+		t.Fatalf("failed to query active platform coupons: %v", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	if len(ids) > 0 {
+		if _, err := pool.Exec(ctx, `UPDATE coupons SET is_active = FALSE WHERE id = ANY($1::uuid[])`, ids); err != nil {
+			t.Fatalf("failed to hide existing platform coupons: %v", err)
+		}
+		t.Cleanup(func() {
+			_, _ = pool.Exec(context.Background(), `UPDATE coupons SET is_active = TRUE WHERE id = ANY($1::uuid[])`, ids)
+		})
+	}
+}
+
+func seedVenueOwner(t *testing.T, ctx context.Context, pool *pgxpool.Pool) int64 {
+	t.Helper()
+	var ownerID int64
+	email := fmt.Sprintf("venue-test-%d@test.local", time.Now().UnixNano())
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO users (full_name, email, password_hash, status)
+		 VALUES ('Venue Test Owner', $1, 'x', 'ACTIVE') RETURNING id`, email).Scan(&ownerID); err != nil {
+		t.Fatalf("failed to seed test owner: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, ownerID)
+	})
+	return ownerID
+}
+
+func seedVenueFacility(t *testing.T, ctx context.Context, pool *pgxpool.Pool, ownerID int64, name, fType, status string, price float64, discountPct *float64, eventCode string) string {
+	t.Helper()
+	var facID string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO facilities (owner_id, name, type, city, state, country, lat, lng, status, is_verified, is_featured, base_price_per_day, discount_percent)
+		VALUES ($1, $2, $3, 'Bengaluru', 'Karnataka', 'India', 12.9716, 77.5946, $4, TRUE, TRUE, $5, $6)
+		RETURNING id::text`,
+		ownerID, name, fType, status, price, discountPct).Scan(&facID); err != nil {
+		t.Fatalf("failed to seed facility %q: %v", name, err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM facilities WHERE id = $1`, facID)
+	})
+	if fType == "HOTEL" && price > 0 {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO room_types (facility_id, name, capacity_adults, base_price_per_night, total_rooms)
+			VALUES ($1, 'Standard Room', 2, $2, 5)`, facID, price); err != nil {
+			t.Fatalf("failed to seed room type for %q: %v", name, err)
+		}
+	}
+	if eventCode != "" {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO facility_events (facility_id, event_code) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+			facID, eventCode); err != nil {
+			t.Fatalf("failed to seed event %q for %q: %v", eventCode, name, err)
+		}
+	}
+	return facID
+}
 
 func TestListVenuesTypeValidation(t *testing.T) {
 	signer, _ := jwt.NewSigner("Zzzzz7xT2sQf6bR8mZ0nY5cJ1hW4eD2xPqRsNmLkJhGfEdCbA9Z8Y7W6V5U4T3", 24*time.Hour)
@@ -57,19 +180,9 @@ func TestListVenuesWithEventType(t *testing.T) {
 	mux := http.NewServeMux()
 	signer, _ := jwt.NewSigner("Zzzzz7xT2sQf6bR8mZ0nY5cJ1hW4eD2xPqRsNmLkJhGfEdCbA9Z8Y7W6V5U4T3", 24*time.Hour)
 
-	_ = os.Chdir("../../../")
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("set TEST_DATABASE_URL to run")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	pool, err := database.New(ctx, dbURL)
-	if err != nil {
-		t.Skipf("Skipping live database test: unable to connect: %v", err)
-	}
-	defer pool.Close()
+	ctx, pool := openVenueTestDB(t)
+	ownerID := seedVenueOwner(t, ctx, pool)
+	seedVenueFacility(t, ctx, pool, ownerID, "Test Wedding Hotel", "HOTEL", "APPROVED", 5000, nil, "WEDDING")
 
 	repo := repository.New(pool)
 	h := New(repo, signer, nil)
@@ -93,6 +206,9 @@ func TestListVenuesWithEventType(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
+	if len(body.Data.Content) == 0 {
+		t.Fatalf("expected at least one HOTEL venue in response")
+	}
 	for _, v := range body.Data.Content {
 		if v.Status != "APPROVED" {
 			t.Errorf("expected venue status to be APPROVED, got %q for venue %s", v.Status, v.ID)
@@ -104,19 +220,10 @@ func TestListVenuesOnlyApprovedStatus(t *testing.T) {
 	mux := http.NewServeMux()
 	signer, _ := jwt.NewSigner("Zzzzz7xT2sQf6bR8mZ0nY5cJ1hW4eD2xPqRsNmLkJhGfEdCbA9Z8Y7W6V5U4T3", 24*time.Hour)
 
-	_ = os.Chdir("../../../")
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("set TEST_DATABASE_URL to run")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	pool, err := database.New(ctx, dbURL)
-	if err != nil {
-		t.Skipf("Skipping live database test: unable to connect: %v", err)
-	}
-	defer pool.Close()
+	ctx, pool := openVenueTestDB(t)
+	ownerID := seedVenueOwner(t, ctx, pool)
+	seedVenueFacility(t, ctx, pool, ownerID, "Test Approved Hall", "MARRIAGE_HALL", "APPROVED", 60000, nil, "WEDDING")
+	seedVenueFacility(t, ctx, pool, ownerID, "Test Pending Hall", "MARRIAGE_HALL", "PENDING", 60000, nil, "WEDDING")
 
 	repo := repository.New(pool)
 	h := New(repo, signer, nil)
@@ -142,6 +249,9 @@ func TestListVenuesOnlyApprovedStatus(t *testing.T) {
 	if !body.Success {
 		t.Errorf("expected success true, got false")
 	}
+	if len(body.Data.Content) == 0 {
+		t.Fatalf("expected at least one APPROVED venue in response")
+	}
 
 	for _, v := range body.Data.Content {
 		if v.Status != "APPROVED" {
@@ -154,36 +264,28 @@ func TestListVenuesDiscountFields(t *testing.T) {
 	mux := http.NewServeMux()
 	signer, _ := jwt.NewSigner("Zzzzz7xT2sQf6bR8mZ0nY5cJ1hW4eD2xPqRsNmLkJhGfEdCbA9Z8Y7W6V5U4T3", 24*time.Hour)
 
-	_ = os.Chdir("../../../")
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("set TEST_DATABASE_URL to run")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx, pool := openVenueTestDB(t)
+	acquireVenueCouponLock(t, ctx, pool)
+	hideActivePlatformCoupons(t, ctx, pool, "")
 
-	pool, err := database.New(ctx, dbURL)
-	if err != nil {
-		t.Skipf("Skipping live database test: unable to connect: %v", err)
-	}
-	defer pool.Close()
+	ownerID := seedVenueOwner(t, ctx, pool)
+	fac1 := seedVenueFacility(t, ctx, pool, ownerID, "Discount Hall 1", "MARRIAGE_HALL", "APPROVED", 100000, nil, "WEDDING")
+	fac2 := seedVenueFacility(t, ctx, pool, ownerID, "Discount Hotel 2", "HOTEL", "APPROVED", 5000, nil, "WEDDING")
+	fac3 := seedVenueFacility(t, ctx, pool, ownerID, "Discount Hall 3", "MARRIAGE_HALL", "APPROVED", 120000, nil, "WEDDING")
+	_ = seedVenueFacility(t, ctx, pool, ownerID, "No Discount Hall 4", "MARRIAGE_HALL", "APPROVED", 80000, nil, "WEDDING")
 
 	repo := repository.New(pool)
 	h := New(repo, signer, nil)
 	h.Register(mux)
 
-	// Clean up any test coupons or leftover platform coupons
+	// Clean up any test coupons
 	_, _ = pool.Exec(ctx, `DELETE FROM coupons WHERE code LIKE 'TEST_%' OR code LIKE 'ADMIN_DISC_%' OR code LIKE 'SUPER_DISC_%'`)
-	defer func() {
-		_, _ = pool.Exec(ctx, `DELETE FROM coupons WHERE code LIKE 'TEST_%' OR code LIKE 'ADMIN_DISC_%' OR code LIKE 'SUPER_DISC_%'`)
-	}()
-
-	fac1 := "c16d2078-e4e5-44d5-8204-af9d28d0abcd"
-	fac2 := "411fb21d-db3f-449f-a930-0f61d9870682"
-	fac3 := "569f6ddd-5b48-4692-83c4-4ae8c4adb9ed"
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM coupons WHERE code LIKE 'TEST_%' OR code LIKE 'ADMIN_DISC_%' OR code LIKE 'SUPER_DISC_%'`)
+	})
 
 	// fac1: Admin coupon only
-	_, err = pool.Exec(ctx, `
+	_, err := pool.Exec(ctx, `
 		INSERT INTO coupons (code, description, facility_id, discount_type, discount_value, is_active, is_deleted)
 		VALUES ('ADMIN_DISC_1', 'Admin 10% coupon', $1, 'PERCENT', 10, true, false)
 	`, fac1)
@@ -295,19 +397,12 @@ func TestPlatformOffersCouponInVenues(t *testing.T) {
 	mux := http.NewServeMux()
 	signer, _ := jwt.NewSigner("Zzzzz7xT2sQf6bR8mZ0nY5cJ1hW4eD2xPqRsNmLkJhGfEdCbA9Z8Y7W6V5U4T3", 24*time.Hour)
 
-	_ = os.Chdir("../../../")
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("set TEST_DATABASE_URL to run")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx, pool := openVenueTestDB(t)
+	acquireVenueCouponLock(t, ctx, pool)
+	hideActivePlatformCoupons(t, ctx, pool, "TEST_ALLHALLSDIWALI")
 
-	pool, err := database.New(ctx, dbURL)
-	if err != nil {
-		t.Skipf("Skipping live database test: unable to connect: %v", err)
-	}
-	defer pool.Close()
+	ownerID := seedVenueOwner(t, ctx, pool)
+	seedVenueFacility(t, ctx, pool, ownerID, "Platform Offer Test Hall", "MARRIAGE_HALL", "APPROVED", 100000, nil, "WEDDING")
 
 	repo := repository.New(pool)
 	h := New(repo, signer, nil)
@@ -315,12 +410,12 @@ func TestPlatformOffersCouponInVenues(t *testing.T) {
 
 	// Clean up any test coupons
 	_, _ = pool.Exec(ctx, `DELETE FROM coupons WHERE code LIKE 'TEST_%'`)
-	defer func() {
-		_, _ = pool.Exec(ctx, `DELETE FROM coupons WHERE code LIKE 'TEST_%'`)
-	}()
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM coupons WHERE code LIKE 'TEST_%'`)
+	})
 
 	// Insert platform-wide ALL-venues coupon matching user's exact example
-	_, err = pool.Exec(ctx, `
+	_, err := pool.Exec(ctx, `
 		INSERT INTO coupons (code, description, facility_type, discount_type, discount_value, max_discount, is_active, is_deleted)
 		VALUES ('TEST_ALLHALLSDIWALI', '10% off at any venue', 'ALL', 'PERCENT', 10, 5000, true, false)
 	`)
@@ -369,23 +464,33 @@ func TestRameshGrandPalaceWithAllHallsDiwali(t *testing.T) {
 	mux := http.NewServeMux()
 	signer, _ := jwt.NewSigner("Zzzzz7xT2sQf6bR8mZ0nY5cJ1hW4eD2xPqRsNmLkJhGfEdCbA9Z8Y7W6V5U4T3", 24*time.Hour)
 
-	_ = os.Chdir("../../../")
-	dbURL := os.Getenv("TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("set TEST_DATABASE_URL to run")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx, pool := openVenueTestDB(t)
+	acquireVenueCouponLock(t, ctx, pool)
+	hideActivePlatformCoupons(t, ctx, pool, "ALLHALLSDIWALI")
 
-	pool, err := database.New(ctx, dbURL)
+	// Seed "Ramesh Grand Premium Palace" if not already present in the DB.
+	var existingID string
+	err := pool.QueryRow(ctx,
+		`SELECT id::text FROM facilities WHERE (id::text = '9d65b67d-63c9-455c-9e6b-305deb6ecb9b' OR name = 'Ramesh Grand Premium Palace') AND is_deleted = FALSE LIMIT 1`).Scan(&existingID)
 	if err != nil {
-		t.Skipf("Skipping live database test: unable to connect: %v", err)
+		ownerID := seedVenueOwner(t, ctx, pool)
+		pct := 15.0
+		seedVenueFacility(t, ctx, pool, ownerID, "Ramesh Grand Premium Palace", "MARRIAGE_HALL", "APPROVED", 125000, &pct, "WEDDING")
 	}
-	defer pool.Close()
 
-	// Ensure ALLHALLSDIWALI exists active and not deleted
-	_, _ = pool.Exec(ctx, `UPDATE coupons SET is_active = true, is_deleted = false, facility_type = 'ALL', discount_type = 'PERCENT', discount_value = 10, max_discount = 5000 WHERE code = 'ALLHALLSDIWALI'`)
-	_, _ = pool.Exec(ctx, `INSERT INTO coupons (code, description, facility_type, discount_type, discount_value, max_discount, is_active, is_deleted) VALUES ('ALLHALLSDIWALI', '10% off at any venue', 'ALL', 'PERCENT', 10, 5000, true, false) ON CONFLICT DO NOTHING`)
+	// Ensure ALLHALLSDIWALI exists active and not deleted; remove after test if we created it.
+	var hadCoupon bool
+	_ = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM coupons WHERE code = 'ALLHALLSDIWALI' AND is_deleted = FALSE)`).Scan(&hadCoupon)
+	if !hadCoupon {
+		if _, err := pool.Exec(ctx, `INSERT INTO coupons (code, description, facility_type, discount_type, discount_value, max_discount, is_active, is_deleted) VALUES ('ALLHALLSDIWALI', '10% off at any venue', 'ALL', 'PERCENT', 10, 5000, true, false)`); err != nil {
+			t.Fatalf("failed to insert ALLHALLSDIWALI coupon: %v", err)
+		}
+		t.Cleanup(func() {
+			_, _ = pool.Exec(context.Background(), `DELETE FROM coupons WHERE code = 'ALLHALLSDIWALI'`)
+		})
+	} else {
+		_, _ = pool.Exec(ctx, `UPDATE coupons SET is_active = true, is_deleted = false, facility_type = 'ALL', discount_type = 'PERCENT', discount_value = 10, max_discount = 5000 WHERE code = 'ALLHALLSDIWALI'`)
+	}
 
 	repo := repository.New(pool)
 	h := New(repo, signer, nil)

@@ -63,6 +63,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/bookings/venues", customer(h.createVenue))
 	mux.Handle("POST /api/v1/bookings", customer(h.createVenue))
 	mux.Handle("POST /api/v1/bookings/halls", customer(h.createVenue))
+	mux.Handle("POST /api/v1/bookings/hotels", customer(h.createHotel))
+	mux.HandleFunc("POST /api/v1/bookings/quote", h.quote)
 	mux.Handle("GET /api/v1/bookings", auth(http.HandlerFunc(h.list)))
 	mux.Handle("GET /api/v1/bookings/reference/{ref}", auth(http.HandlerFunc(h.getByReference)))
 	mux.Handle("GET /api/v1/bookings/{id}", auth(http.HandlerFunc(h.get)))
@@ -72,7 +74,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	// Go's mux prefers the more specific pattern, and "owner" is a literal.
 	owner := func(fn http.HandlerFunc) http.Handler {
 		return middleware.Chain(fn, auth,
-			middleware.RequireRole(domain.RoleHallOwner, domain.RoleAdmin))
+			middleware.RequireRole(domain.RoleHallOwner, domain.RoleAdmin, domain.RoleSuperAdmin))
 	}
 	mux.Handle("GET /api/v1/bookings/owner", owner(h.ownerBookings))
 	mux.Handle("POST /api/v1/bookings/{id}/status", owner(h.status))

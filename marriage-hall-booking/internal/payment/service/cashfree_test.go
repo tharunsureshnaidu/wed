@@ -6,10 +6,15 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/apperr"
 )
 
 func TestCashfreeCreateOrder_Success(t *testing.T) {
@@ -105,28 +110,50 @@ func TestCashfreeCreateOrder_ValidationAndErrors(t *testing.T) {
 	}
 
 	// 2. Non-positive amount
-	configuredClient := NewCashfreeClient("sandbox", "k", "s", "w", "http://localhost", "")
-	if _, err := configuredClient.CreateOrder(context.Background(), "b1", 1, 0, "INR", "", ""); err == nil {
+	configuredClient := NewCashfreeClient("sandbox", "k", "s", "w", "http://localhost", "https://api.example.com")
+	if _, err := configuredClient.CreateOrder(context.Background(), "b1", 1, 0, "INR", "u@test.com", "9876543210"); err == nil {
 		t.Fatal("expected error on zero amount")
 	}
-	if _, err := configuredClient.CreateOrder(context.Background(), "b1", 1, -50, "INR", "", ""); err == nil {
+	if _, err := configuredClient.CreateOrder(context.Background(), "b1", 1, -50, "INR", "u@test.com", "9876543210"); err == nil {
 		t.Fatal("expected error on negative amount")
 	}
 
-	// 3. Upstream error response
+	// 2b. Missing or dummy phone rejected (never falls back to 9999999999)
+	for _, tc := range []struct {
+		email, phone string
+	}{
+		{"u@test.com", ""},
+		{"u@test.com", "12345"},
+		{"u@test.com", "9999999999"},
+		{"u@test.com", "0000000000"},
+	} {
+		_, err := configuredClient.CreateOrder(context.Background(), "b1", 1, 100, "INR", tc.email, tc.phone)
+		var ae *apperr.Error
+		if !errors.As(err, &ae) || ae.Code != "CUSTOMER_CONTACT_REQUIRED" {
+			t.Fatalf("contact (%q, %q): want CUSTOMER_CONTACT_REQUIRED, got %v", tc.email, tc.phone, err)
+		}
+	}
+
+	// 2c. Missing PUBLIC_BASE_URL rejected (no apnavenues.com silent fallback)
+	noBaseClient := NewCashfreeClient("sandbox", "k", "s", "w", "http://localhost", "")
+	if _, err := noBaseClient.CreateOrder(context.Background(), "b1", 1, 100, "INR", "u@test.com", "9876543210"); err == nil {
+		t.Fatal("expected error when publicBaseURL is empty")
+	}
+
+	// 3. Upstream error response (must be sanitized and never leak .env / secret names)
 	errorServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"message": "order_amount is invalid", "code": "order_amount_invalid"}`))
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"message": "authentication failed", "code": "invalid_credentials"}`))
 	}))
 	defer errorServer.Close()
 
-	errClient := NewCashfreeClient("sandbox", "k", "s", "w", errorServer.URL, "")
-	_, err := errClient.CreateOrder(context.Background(), "b1", 1, 100, "INR", "", "")
+	errClient := NewCashfreeClient("sandbox", "k", "s", "w", errorServer.URL, "https://api.example.com")
+	_, err := errClient.CreateOrder(context.Background(), "b1", 1, 100, "INR", "u@test.com", "9876543210")
 	if err == nil {
-		t.Fatal("expected error on 400 from cashfree")
+		t.Fatal("expected error on 401 from cashfree")
 	}
-	if !strings.Contains(err.Error(), "order_amount_invalid") {
-		t.Fatalf("expected error to contain cashfree message, got %v", err)
+	if strings.Contains(err.Error(), "CASHFREE_CLIENT") || strings.Contains(err.Error(), ".env") {
+		t.Fatalf("error message must not leak internal env var names: %v", err)
 	}
 }
 
@@ -198,44 +225,115 @@ func TestCashfreeRefund(t *testing.T) {
 }
 
 func TestCashfreeVerifyWebhook(t *testing.T) {
-	secret := "test-secret-key-12345"
-	client := NewCashfreeClient("sandbox", "k", secret, secret, "", "")
+	secret := "test-webhook-secret-12345"
+	apiSecret := "test-api-secret-99999"
+	fixedNow := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+
+	client := NewCashfreeClient("production", "12345", apiSecret, secret, "https://api.cashfree.com", "https://api.example.com")
+	client.now = func() time.Time { return fixedNow }
 
 	body := []byte(`{"data":{"order":{"order_id":"ord_1"},"payment":{"payment_status":"SUCCESS"}}}`)
-	timestamp := "1700000000"
+	tsSec := strconv.FormatInt(fixedNow.Unix(), 10)
+	tsMs := strconv.FormatInt(fixedNow.UnixMilli(), 10)
 
-	// 1. Signature with timestamp (signedPayload = timestamp + body)
-	h := hmac.New(sha256.New, []byte(secret))
-	_, _ = h.Write([]byte(timestamp))
-	_, _ = h.Write(body)
-	validSigWithTS := base64.StdEncoding.EncodeToString(h.Sum(nil))
-
-	if !client.VerifyWebhook(body, validSigWithTS, timestamp) {
-		t.Fatal("expected valid signature with timestamp to pass verification")
+	sign := func(sec, ts string, payload []byte) string {
+		h := hmac.New(sha256.New, []byte(sec))
+		if ts != "" {
+			_, _ = h.Write([]byte(ts))
+		}
+		_, _ = h.Write(payload)
+		return base64.StdEncoding.EncodeToString(h.Sum(nil))
 	}
 
-	// 2. Signature without timestamp (raw body)
-	hRaw := hmac.New(sha256.New, []byte(secret))
-	_, _ = hRaw.Write(body)
-	validSigRaw := base64.StdEncoding.EncodeToString(hRaw.Sum(nil))
-
-	if !client.VerifyWebhook(body, validSigRaw, "") {
-		t.Fatal("expected valid raw signature to pass verification")
+	// 1. Fresh timestamp (seconds and milliseconds) passes
+	if !client.VerifyWebhook(body, sign(secret, tsSec, body), tsSec) {
+		t.Fatal("expected valid signature with fresh epoch-seconds timestamp to pass")
+	}
+	if !client.VerifyWebhook(body, sign(secret, tsMs, body), tsMs) {
+		t.Fatal("expected valid signature with fresh epoch-millis timestamp to pass")
 	}
 
-	// 3. Tampered body should fail
+	// 2. Stale (>5m old) or future (>5m ahead) timestamp must fail (replay protection)
+	staleTS := strconv.FormatInt(fixedNow.Add(-6*time.Minute).Unix(), 10)
+	if client.VerifyWebhook(body, sign(secret, staleTS, body), staleTS) {
+		t.Fatal("stale webhook timestamp must fail verification")
+	}
+	futureTS := strconv.FormatInt(fixedNow.Add(6*time.Minute).Unix(), 10)
+	if client.VerifyWebhook(body, sign(secret, futureTS, body), futureTS) {
+		t.Fatal("far-future webhook timestamp must fail verification")
+	}
+
+	// 3. Production requires x-webhook-timestamp header
+	if client.VerifyWebhook(body, sign(secret, "", body), "") {
+		t.Fatal("missing timestamp in production must fail verification")
+	}
+
+	// 4. Sandbox allows raw body without timestamp for local dev tools
+	sbClient := NewCashfreeClient("sandbox", "TEST1", apiSecret, secret, "", "https://api.example.com")
+	sbClient.now = func() time.Time { return fixedNow }
+	if !sbClient.VerifyWebhook(body, sign(secret, "", body), "") {
+		t.Fatal("expected valid raw signature in sandbox to pass verification")
+	}
+
+	// 5. Signature signed with apiSecret instead of webhookSecret must NOT pass
+	if client.VerifyWebhook(body, sign(apiSecret, tsSec, body), tsSec) {
+		t.Fatal("apiSecret must not substitute for webhookSecret")
+	}
+
+	// 6. Tampered body, empty signature, empty secret, nil client must fail
 	tamperedBody := []byte(`{"data":{"order":{"order_id":"ord_1"},"payment":{"payment_status":"FAILED"}}}`)
-	if client.VerifyWebhook(tamperedBody, validSigWithTS, timestamp) {
+	if client.VerifyWebhook(tamperedBody, sign(secret, tsSec, body), tsSec) {
 		t.Fatal("tampered body must fail verification")
 	}
-
-	// 4. Empty signature or client should fail
-	if client.VerifyWebhook(body, "", timestamp) {
+	if client.VerifyWebhook(body, "", tsSec) {
 		t.Fatal("empty signature must fail")
 	}
+	noSecretClient := NewCashfreeClient("production", "12345", apiSecret, "", "", "")
+	if noSecretClient.VerifyWebhook(body, sign(secret, tsSec, body), tsSec) {
+		t.Fatal("empty webhookSecret must fail closed")
+	}
 	var nilClient *CashfreeClient
-	if nilClient.VerifyWebhook(body, validSigWithTS, timestamp) {
+	if nilClient.VerifyWebhook(body, sign(secret, tsSec, body), tsSec) {
 		t.Fatal("nil client must fail")
+	}
+}
+
+func TestCashfreeOrderURLsAndRefundStatus(t *testing.T) {
+	var sentMeta map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/pg/orders":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			sentMeta, _ = body["order_meta"].(map[string]any)
+			_, _ = w.Write([]byte(`{"order_id":"ord_1","order_amount":1000,"order_currency":"INR","payment_session_id":"sess_1"}`))
+		case "/pg/orders/ord_1/refunds/rfnd_1":
+			_, _ = w.Write([]byte(`{"cf_refund_id":"cfr_1","refund_id":"rfnd_1","refund_status":"SUCCESS"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client := NewCashfreeClient("sandbox", "TEST123", "cfsk_ma_test_abc", "wh_sec", server.URL, "https://api.myapp.com")
+	client.SetPaymentReturnURL("https://app.myapp.com/payments/return")
+	if _, err := client.CreateOrder(context.Background(), "b1", 1, 1000, "INR", "u@myapp.com", "9876543210"); err != nil {
+		t.Fatalf("CreateOrder failed: %v", err)
+	}
+	if sentMeta["notify_url"] != "https://api.myapp.com/api/v1/payments/webhook" {
+		t.Fatalf("unexpected notify_url: %v", sentMeta["notify_url"])
+	}
+	if sentMeta["return_url"] != "https://app.myapp.com/payments/return?order_id={order_id}" {
+		t.Fatalf("unexpected return_url: %v", sentMeta["return_url"])
+	}
+
+	ref, err := client.GetRefundStatus(context.Background(), "ord_1", "rfnd_1")
+	if err != nil {
+		t.Fatalf("GetRefundStatus failed: %v", err)
+	}
+	if ref.RefundID != "cfr_1" || ref.Status != "SUCCESS" {
+		t.Fatalf("unexpected refund status: %+v", ref)
 	}
 }
 
@@ -272,8 +370,20 @@ func TestMockPaymentProvider(t *testing.T) {
 		t.Errorf("refund status: got %q want SUCCESS", refund.Status)
 	}
 
+	// Default mock must reject magic tokens unless explicitly enabled.
+	if mock.VerifyWebhook([]byte("{}"), "mock-valid-signature", "") {
+		t.Fatal("mock should reject mock-valid-signature by default")
+	}
+	mock.AllowMagicSignatures = true
 	if !mock.VerifyWebhook([]byte("{}"), "mock-valid-signature", "") {
-		t.Fatal("mock should verify mock-valid-signature")
+		t.Fatal("mock should verify mock-valid-signature when AllowMagicSignatures is true")
+	}
+
+	// Empty secret must fail closed.
+	mock.AllowMagicSignatures = false
+	mock.Secret = ""
+	if mock.VerifyWebhook([]byte("{}"), "anything", "") {
+		t.Fatal("mock with empty secret must fail closed")
 	}
 }
 

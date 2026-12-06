@@ -72,6 +72,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	// Public API — NO TOKEN OR AUTHENTICATION REQUIRED
 	mux.HandleFunc("GET /api/v1/public/faqs", h.listPublic)
 	mux.HandleFunc("GET /api/public/faqs", h.listPublic)
+	mux.HandleFunc("GET /api/v1/help/faqs", h.listPublic)
+	mux.HandleFunc("GET /api/help/faqs", h.listPublic)
 }
 
 // create handles POST /api/v1/admin/faqs.
