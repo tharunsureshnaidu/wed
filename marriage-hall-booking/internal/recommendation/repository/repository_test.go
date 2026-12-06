@@ -177,11 +177,14 @@ func TestLiveDatabaseIntegration(t *testing.T) {
 		Lng:      77.5946,
 		Type:     "ALL",
 		RadiusKm: 50,
-		Page:     1,
+		Page:     0,
 		Size:     10,
 	})
 	if err != nil {
 		t.Fatalf("GetRecommendations ALL error: %v", err)
+	}
+	if len(itemsAll) == 0 {
+		t.Fatalf("GetRecommendations ALL returned 0 items (total=%d)", countAll)
 	}
 	t.Logf("=== TYPE=ALL: Found %d (total %d) ===", len(itemsAll), countAll)
 	for i, it := range itemsAll {
@@ -201,11 +204,14 @@ func TestLiveDatabaseIntegration(t *testing.T) {
 		Lng:      77.5946,
 		Type:     "HALL",
 		RadiusKm: 50,
-		Page:     1,
+		Page:     0,
 		Size:     10,
 	})
 	if err != nil {
 		t.Fatalf("GetRecommendations HALL error: %v", err)
+	}
+	if len(itemsHall) == 0 {
+		t.Fatalf("GetRecommendations HALL returned 0 items (total=%d)", countHall)
 	}
 	t.Logf("=== TYPE=HALL: Found %d (total %d) ===", len(itemsHall), countHall)
 	for i, it := range itemsHall {
@@ -225,11 +231,14 @@ func TestLiveDatabaseIntegration(t *testing.T) {
 		Lng:      77.5946,
 		Type:     "HOTEL",
 		RadiusKm: 50,
-		Page:     1,
+		Page:     0,
 		Size:     10,
 	})
 	if err != nil {
 		t.Fatalf("GetRecommendations HOTEL error: %v", err)
+	}
+	if len(itemsHotel) == 0 {
+		t.Fatalf("GetRecommendations HOTEL returned 0 items (total=%d)", countHotel)
 	}
 	t.Logf("=== TYPE=HOTEL: Found %d (total %d) ===", len(itemsHotel), countHotel)
 	for i, it := range itemsHotel {
@@ -250,11 +259,14 @@ func TestLiveDatabaseIntegration(t *testing.T) {
 		Type:      "ALL",
 		RadiusKm:  50,
 		EventType: "WEDDING",
-		Page:      1,
+		Page:      0,
 		Size:      10,
 	})
 	if err != nil {
 		t.Fatalf("GetRecommendations WEDDING error: %v", err)
+	}
+	if len(itemsWed) == 0 {
+		t.Fatalf("GetRecommendations WEDDING returned 0 items (total=%d)", countWed)
 	}
 	t.Logf("=== EVENT_TYPE=WEDDING: Found %d (total %d) ===", len(itemsWed), countWed)
 	for _, it := range itemsWed {
@@ -331,8 +343,8 @@ func TestRecommendationsDiscountFields(t *testing.T) {
 		Lng:      77.5946,
 		Type:     "ALL",
 		RadiusKm: 50,
-		Page:     1,
-		Size:     10,
+		Page:     0,
+		Size:     50,
 	})
 	if err != nil {
 		t.Fatalf("GetRecommendations error: %v", err)
@@ -424,7 +436,7 @@ func TestPlatformOffersCouponInRecommendations(t *testing.T) {
 		Lng:      77.5946,
 		Type:     "ALL",
 		RadiusKm: 50,
-		Page:     1,
+		Page:     0,
 		Size:     10,
 	})
 	if err != nil {
