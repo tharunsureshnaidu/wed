@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/booking/repository"
+	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/migrations"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/apperr"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/database"
 )
@@ -19,13 +21,24 @@ var pool *pgxpool.Pool
 
 func TestMain(m *testing.M) {
 	if url := os.Getenv("TEST_DATABASE_URL"); url != "" {
-		p, err := database.New(context.Background(), url)
-		if err == nil {
-			pool = p
-			defer p.Close()
+		ctx := context.Background()
+		p, err := database.New(ctx, url)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "booking/service TestMain: connect failed: %v\n", err)
+			os.Exit(1)
 		}
+		if err := database.Migrate(ctx, p, migrations.FS, "."); err != nil {
+			p.Close()
+			fmt.Fprintf(os.Stderr, "booking/service TestMain: migrate failed: %v\n", err)
+			os.Exit(1)
+		}
+		pool = p
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	if pool != nil {
+		pool.Close()
+	}
+	os.Exit(code)
 }
 
 func setup(t *testing.T) *Service {
