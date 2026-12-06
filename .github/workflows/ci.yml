@@ -81,6 +81,7 @@ jobs:
           OTP_FIXED_CODE: "000000"
           RATE_LIMIT_DISABLED: "true"
         run: |
+          go run ./cmd/seeder -halls 2 -hotels 2 -bookings 0 -favourites 0 -reviews 0 -faqs 0
           go build -o /tmp/venue-api ./cmd/api
           /tmp/venue-api &
           API_PID=$!
