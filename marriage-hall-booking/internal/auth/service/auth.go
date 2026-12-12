@@ -340,7 +340,7 @@ func (s *AuthService) LoginWithGoogle(ctx context.Context, idToken, ip, device s
 	claims, err := s.googleVerifier.Verify(ctx, idToken)
 	if err != nil {
 		logger.Warn("google id token verification failed", logger.Err(err))
-		return nil, apperr.Unauthorized("INVALID_CREDENTIALS", "Google authentication failed: "+err.Error())
+		return nil, apperr.Unauthorized("INVALID_CREDENTIALS", "Google authentication failed. Please try again.")
 	}
 	if claims.Email == "" {
 		return nil, apperr.BadRequest("INVALID_TOKEN", "Google profile did not contain an email address")
@@ -372,6 +372,9 @@ func (s *AuthService) LoginWithGoogle(ctx context.Context, idToken, ip, device s
 				}
 				u.GoogleID = &claims.Subject
 				u.IsEmailVerified = true
+				if u.Status == domain.StatusPendingVerification {
+					u.Status = domain.StatusActive
+				}
 			}
 		}
 	}
