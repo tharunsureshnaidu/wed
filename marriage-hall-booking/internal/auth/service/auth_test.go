@@ -724,6 +724,9 @@ func TestLoginWithGoogle(t *testing.T) {
 		if !u.IsEmailVerified {
 			t.Fatal("expected email to be verified after google login")
 		}
+		if u.Status != domain.StatusActive {
+			t.Fatalf("expected status ACTIVE after google link, got %q", u.Status)
+		}
 	})
 
 	t.Run("rejects unverified google email", func(t *testing.T) {

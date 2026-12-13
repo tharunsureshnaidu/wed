@@ -56,7 +56,10 @@ func (r *Repo) FindByGoogleID(ctx context.Context, googleID string) (*domain.Use
 func (r *Repo) LinkGoogleAccount(ctx context.Context, userID int64, googleID string) error {
 	_, err := r.db.Exec(ctx,
 		`UPDATE users
-		 SET google_id = $2, is_email_verified = TRUE, updated_at = CURRENT_TIMESTAMP
+		 SET google_id = $2,
+		     is_email_verified = TRUE,
+		     status = CASE WHEN status = 'PENDING_VERIFICATION' THEN 'ACTIVE' ELSE status END,
+		     updated_at = CURRENT_TIMESTAMP
 		 WHERE id = $1`, userID, googleID)
 	return err
 }
