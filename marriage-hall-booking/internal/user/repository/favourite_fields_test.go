@@ -112,10 +112,13 @@ func TestListFavouritesIntegration(t *testing.T) {
 	).Scan(&custID); err != nil {
 		t.Fatalf("insert customer: %v", err)
 	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id IN ($1, $2)`, ownerID, custID)
+	})
 
 	var custProfileID int64
 	if err := pool.QueryRow(ctx,
-		`INSERT INTO user_profiles (user_id, first_name) VALUES ($1, 'Cust') RETURNING id`, custID,
+		`INSERT INTO user_profiles (id, first_name) VALUES ($1, 'Cust') RETURNING id`, custID,
 	).Scan(&custProfileID); err != nil {
 		t.Fatalf("insert profile: %v", err)
 	}
@@ -137,7 +140,7 @@ func TestListFavouritesIntegration(t *testing.T) {
 	}
 
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO room_types (facility_id, name, base_price_per_night, total_rooms) VALUES ($1::uuid, 'Deluxe', 4500, 5)`,
+		`INSERT INTO room_types (facility_id, name, capacity_adults, base_price_per_night, total_rooms) VALUES ($1::uuid, 'Deluxe', 2, 4500, 5)`,
 		hotelID,
 	); err != nil {
 		t.Fatalf("insert room type: %v", err)
@@ -160,9 +163,8 @@ func TestListFavouritesIntegration(t *testing.T) {
 	}
 
 	t.Cleanup(func() {
-		_, _ = pool.Exec(ctx, `DELETE FROM favourite_facilities WHERE user_profile_id = $1`, custProfileID)
-		_, _ = pool.Exec(ctx, `DELETE FROM facilities WHERE id IN ($1::uuid, $2::uuid)`, hallID, hotelID)
-		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id IN ($1, $2)`, ownerID, custID)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM favourite_facilities WHERE user_profile_id = $1`, custProfileID)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM facilities WHERE id IN ($1::uuid, $2::uuid)`, hallID, hotelID)
 	})
 
 	items, err := repo.ListFavourites(ctx, custProfileID, "")
