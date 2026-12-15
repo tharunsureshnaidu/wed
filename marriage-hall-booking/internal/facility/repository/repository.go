@@ -566,6 +566,72 @@ func isAdminCoupon(code string, facilityType *string, isSuperAdmin, isAdmin bool
 	return false
 }
 
+type applicableCoupon struct {
+	code             string
+	discountType     string
+	discountValue    float64
+	maxDiscount      *float64
+	minBookingAmount *float64
+}
+
+// applyAdminDiscountSummary populates AdminDiscountCouponCode, AdminDiscountPrice,
+// and AdminDiscountPercentage for one facility. When the facility's own discount
+// beats the best coupon's monetary discount, the displayed price/percentage use the
+// higher facility discount while preserving the applicable coupon code.
+func applyAdminDiscountSummary(f *Facility, applicable []applicableCoupon) {
+	if f == nil {
+		return
+	}
+	basePrice := f.basePrice()
+
+	var bestCoupon *applicableCoupon
+	var bestCouponPrice *float64
+	var bestCouponPct *float64
+
+	for i := range applicable {
+		c := &applicable[i]
+		if c.minBookingAmount != nil && basePrice != nil && *basePrice < *c.minBookingAmount {
+			continue
+		}
+		price, pct := calcDiscount(c.discountType, c.discountValue, c.maxDiscount, basePrice)
+
+		if isBetterDiscount(price, pct, bestCouponPrice, bestCouponPct) {
+			bestCoupon = c
+			bestCouponPrice = price
+			bestCouponPct = pct
+		}
+	}
+
+	var couponCode *string
+	var discPrice *float64
+	var discPct *float64
+
+	if bestCoupon != nil {
+		couponCode = &bestCoupon.code
+		discPrice = bestCouponPrice
+		discPct = bestCouponPct
+	}
+
+	if f.DiscountPercent != nil && *f.DiscountPercent > 0 {
+		facPct := *f.DiscountPercent
+		var facPrice *float64
+		if basePrice != nil && *basePrice > 0 {
+			amt := math.Round((*basePrice) * facPct / 100)
+			facPrice = &amt
+		}
+		if discPrice == nil || (facPrice != nil && *facPrice >= *discPrice) {
+			discPrice = facPrice
+			discPct = &facPct
+		} else if discPct == nil || facPct > *discPct {
+			discPct = &facPct
+		}
+	}
+
+	f.AdminDiscountCouponCode = couponCode
+	f.AdminDiscountPrice = discPrice
+	f.AdminDiscountPercentage = discPct
+}
+
 func (r *Repo) PopulateDiscounts(ctx context.Context, facilities []*Facility) error {
 	if r == nil || r.db == nil || len(facilities) == 0 {
 		return nil
@@ -613,14 +679,6 @@ func (r *Repo) PopulateDiscounts(ctx context.Context, facilities []*Facility) er
 	}
 	defer rows.Close()
 
-	type applicableCoupon struct {
-		code             string
-		discountType     string
-		discountValue    float64
-		maxDiscount      *float64
-		minBookingAmount *float64
-	}
-
 	couponsByFacility := make(map[string][]applicableCoupon)
 	for rows.Next() {
 		var fid, code, dType string
@@ -651,56 +709,7 @@ func (r *Repo) PopulateDiscounts(ctx context.Context, facilities []*Facility) er
 		if f == nil {
 			continue
 		}
-		basePrice := f.basePrice()
-		applicable := couponsByFacility[f.ID]
-
-		var bestCoupon *applicableCoupon
-		var bestCouponPrice *float64
-		var bestCouponPct *float64
-
-		for i := range applicable {
-			c := &applicable[i]
-			if c.minBookingAmount != nil && basePrice != nil && *basePrice < *c.minBookingAmount {
-				continue
-			}
-			price, pct := calcDiscount(c.discountType, c.discountValue, c.maxDiscount, basePrice)
-
-			if isBetterDiscount(price, pct, bestCouponPrice, bestCouponPct) {
-				bestCoupon = c
-				bestCouponPrice = price
-				bestCouponPct = pct
-			}
-		}
-
-		var couponCode *string
-		var discPrice *float64
-		var discPct *float64
-
-		if bestCoupon != nil {
-			couponCode = &bestCoupon.code
-			discPrice = bestCouponPrice
-			discPct = bestCouponPct
-		}
-
-		if f.DiscountPercent != nil && *f.DiscountPercent > 0 {
-			facPct := *f.DiscountPercent
-			var facPrice *float64
-			if basePrice != nil && *basePrice > 0 {
-				amt := math.Round((*basePrice) * facPct / 100)
-				facPrice = &amt
-			}
-			if discPrice == nil || (facPrice != nil && *facPrice >= *discPrice) {
-				discPrice = facPrice
-				discPct = &facPct
-				couponCode = nil
-			} else if discPct == nil || facPct > *discPct {
-				discPct = &facPct
-			}
-		}
-
-		f.AdminDiscountCouponCode = couponCode
-		f.AdminDiscountPrice = discPrice
-		f.AdminDiscountPercentage = discPct
+		applyAdminDiscountSummary(f, couponsByFacility[f.ID])
 	}
 
 	return nil
