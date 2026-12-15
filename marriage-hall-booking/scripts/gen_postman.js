@@ -249,7 +249,7 @@ const BODIES = {
     capacityPax: 900,
     basePricePerDay: 175000,
   },
-  "PUT /api/v1/hotels/{id}": {
+  "PUT /api/v1/facilities/{id}": {
     name: "Grand Residency",
     type: "HOTEL",
     city: "Bengaluru",
@@ -969,7 +969,7 @@ const REQUEST_ORDER = [
   "GET /api/v1/halls/{id}",
   "GET /api/v1/hotels/{id}",
   "PUT /api/v1/halls/{id}",
-  "PUT /api/v1/hotels/{id}",
+  "PUT /api/v1/facilities/{id}",
   "GET /api/v1/halls/my-halls",
   "GET /api/v1/hotels/my-hotels",
   "GET /api/v1/amenities",
@@ -1181,7 +1181,7 @@ const NAMES = {
   "GET /api/v1/halls/{id}": "Get hall",
   "GET /api/v1/hotels/{id}": "Get hotel",
   "PUT /api/v1/halls/{id}": "Update hall",
-  "PUT /api/v1/hotels/{id}": "Update hotel",
+  "PUT /api/v1/facilities/{id}": "Update facility (Hall or Hotel)",
   "DELETE /api/v1/halls/{id}": "Delete hall",
   "DELETE /api/v1/hotels/{id}": "Delete hotel",
   "GET /api/v1/halls/my-halls": "My halls",

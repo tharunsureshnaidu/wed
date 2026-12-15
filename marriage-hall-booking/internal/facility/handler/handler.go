@@ -12,6 +12,7 @@ import (
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/auth/domain"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/facility/repository"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/facility/service"
+	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/eventtypes"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/events"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/geo"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/httpx"
@@ -107,7 +108,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/facilities", owner(h.create))
 	mux.Handle("POST /api/v1/halls", owner(h.createHall))
 	mux.Handle("POST /api/v1/hotels", owner(h.createHotel))
-	mux.Handle("PUT /api/v1/hotels/{id}", owner(h.update))
+	mux.Handle("PUT /api/v1/facilities/{id}", owner(h.update))
 	mux.Handle("PUT /api/v1/halls/{id}", owner(h.update))
 	mux.Handle("DELETE /api/v1/halls/{id}", owner(h.delete))
 	mux.Handle("DELETE /api/v1/hotels/{id}", owner(h.delete))
@@ -166,6 +167,8 @@ type facilityReq struct {
 	// CreateFacilityRequest takes them. Sent as a JSON array, or repeated once
 	// per checkbox in a multipart form.
 	AmenityIDs []string `json:"amenityIds"`
+	Events     []string `json:"events"`
+	EventCodes []string `json:"eventCodes"`
 
 	CapacityPax      *int     `json:"capacityPax"`
 	AreaSqft         *int     `json:"areaSqft"`
@@ -195,6 +198,42 @@ type HourlyOptionReq struct {
 type HourlyBookingReq struct {
 	Enabled *bool             `json:"enabled"`
 	Options []HourlyOptionReq `json:"options"`
+}
+
+func (req *facilityReq) hourlyBookingProvided() bool {
+	return req.HourlyBooking != nil || req.HourlyBookingEnabled != nil || len(req.HourlyBookingOptions) > 0
+}
+
+func (req *facilityReq) resolveEvents() (codes []string, provided bool, errs validate.Errors) {
+	var raw []string
+	switch {
+	case req.Events != nil:
+		provided = true
+		raw = req.Events
+	case req.EventCodes != nil:
+		provided = true
+		raw = req.EventCodes
+	default:
+		return nil, false, nil
+	}
+	seen := map[string]bool{}
+	codes = make([]string, 0, len(raw))
+	for _, item := range raw {
+		code := strings.ToUpper(strings.TrimSpace(item))
+		if code == "" {
+			continue
+		}
+		if !eventtypes.ValidEventCode(code) {
+			errs = append(errs, "Unknown event type: "+item)
+			continue
+		}
+		if seen[code] {
+			continue
+		}
+		seen[code] = true
+		codes = append(codes, code)
+	}
+	return codes, true, errs
 }
 
 func (req *facilityReq) resolveHourlyBooking() (enabled bool, pkgs []repository.HourlyPackageInput, errs validate.Errors) {
@@ -337,8 +376,86 @@ func (req facilityReq) toInput(ownerID int64) repository.CreateInput {
 		CheckOutTime: req.CheckOutTime, CapacityPax: req.CapacityPax, AreaSqft: req.AreaSqft,
 		BasePricePerDay: req.BasePricePerDay, SeatingCapacity: req.SeatingCapacity,
 		FloatingCapacity: req.FloatingCapacity, MinBookingSize: req.MinBookingSize,
+		HourlyBookingSet:     req.hourlyBookingProvided(),
 		HourlyBookingEnabled: enabled,
 		HourlyPackages:       pkgs,
+	}
+}
+
+func decodeFacilityRequest(w http.ResponseWriter, r *http.Request, dst *facilityReq) ([]*multipart.FileHeader, bool) {
+	if isMultipart(r) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxImages*maxImageSize+1<<20)
+		uploads, err := decodeMultipart(r, dst)
+		if err != nil {
+			response.Error(w, http.StatusBadRequest, err.Error(), "VALIDATION_ERROR")
+			return nil, false
+		}
+		return uploads, true
+	}
+	if !httpx.Decode(w, r, dst) {
+		return nil, false
+	}
+	return nil, true
+}
+
+func (req *facilityReq) validateCommonFields() validate.Errors {
+	var e validate.Errors
+	if req.StarRating != nil && (*req.StarRating < 1 || *req.StarRating > 5) {
+		e = append(e, "Star rating must be between 1 and 5")
+	}
+	if req.BasePricePerDay != nil && *req.BasePricePerDay < 0 {
+		e = append(e, "Base price cannot be negative")
+	}
+	_, _, hbErrs := req.resolveHourlyBooking()
+	e = append(e, hbErrs...)
+	return e
+}
+
+func (h *Handler) saveUploadedImages(ctx context.Context, f *repository.Facility, uploads []*multipart.FileHeader, startIndex int, setFirstCover bool) bool {
+	if len(uploads) == 0 {
+		return false
+	}
+	var vendorID string
+	if f.VendorID != nil {
+		vendorID = *f.VendorID
+	}
+	hasCover := false
+	var failed []string
+	for i, fh := range uploads {
+		url, err := h.saveUpload(ctx, fh, storage.Image, f.ID, vendorID)
+		if err != nil {
+			failed = append(failed, err.Error())
+			continue
+		}
+		isCover := setFirstCover && i == 0
+		if isCover {
+			hasCover = true
+		}
+		if _, err := h.repo.Pool().Exec(ctx,
+			`INSERT INTO facility_images (facility_id, url, is_cover, sort_order)
+			 VALUES ($1,$2,$3,$4)`, f.ID, url, isCover, startIndex+i); err != nil {
+			failed = append(failed, fh.Filename+": could not be recorded")
+			continue
+		}
+	}
+	if len(failed) > 0 {
+		logger.Warn("facility: some upload images rejected", "facilityId", f.ID, "errors", strings.Join(failed, "; "))
+	}
+	return hasCover
+}
+
+func (h *Handler) saveJSONImages(ctx context.Context, facilityID string, jsonImages []imageInput, startIndex int, hasUploadCover bool) {
+	for i, img := range jsonImages {
+		isCover := img.IsCover && !hasUploadCover
+		if !hasUploadCover && i == 0 {
+			isCover = true
+			hasUploadCover = true
+		}
+		if _, err := h.repo.Pool().Exec(ctx,
+			`INSERT INTO facility_images (facility_id, url, is_cover, sort_order, status)
+			 VALUES ($1,$2,$3,$4,'READY')`, facilityID, img.URL, isCover, startIndex+i); err != nil {
+			logger.Error("facility: could not record image url", "facilityId", facilityID, "url", img.URL, logger.Err(err))
+		}
 	}
 }
 
@@ -358,18 +475,8 @@ func (h *Handler) createWithType(w http.ResponseWriter, r *http.Request, forcedT
 	var req facilityReq
 	// The listing form submits the venue and its photos together as multipart;
 	// API clients send plain JSON. Both are accepted on the same endpoint.
-	var uploads []*multipart.FileHeader
-	if isMultipart(r) {
-		var err error
-		// ParseMultipartForm's limit only bounds memory; the rest spills to
-		// disk unbounded. Cap the whole body: every image at the limit, plus
-		// a megabyte for the form fields.
-		r.Body = http.MaxBytesReader(w, r.Body, maxImages*maxImageSize+1<<20)
-		if uploads, err = decodeMultipart(r, &req); err != nil {
-			response.Error(w, http.StatusBadRequest, err.Error(), "VALIDATION_ERROR")
-			return
-		}
-	} else if !httpx.Decode(w, r, &req) {
+	uploads, ok := decodeFacilityRequest(w, r, &req)
+	if !ok {
 		return
 	}
 
@@ -384,16 +491,9 @@ func (h *Handler) createWithType(w http.ResponseWriter, r *http.Request, forcedT
 	if !venuetype.Valid(req.Type) {
 		e = append(e, "Type must be HOTEL or HALL")
 	}
-	if req.StarRating != nil && (*req.StarRating < 1 || *req.StarRating > 5) {
-		e = append(e, "Star rating must be between 1 and 5")
-	}
-	if req.BasePricePerDay != nil && *req.BasePricePerDay < 0 {
-		e = append(e, "Base price cannot be negative")
-	}
-
-	// Validate optional hourly booking configuration
-	_, _, hbErrs := req.resolveHourlyBooking()
-	e = append(e, hbErrs...)
+	e = append(e, req.validateCommonFields()...)
+	eventCodes, eventsProvided, eventErrs := req.resolveEvents()
+	e = append(e, eventErrs...)
 
 	// Minimum 1 image is strictly required for Super Admin and Vendor
 	jsonImages := req.extractImageInputs()
@@ -472,56 +572,20 @@ func (h *Handler) createWithType(w http.ResponseWriter, r *http.Request, forcedT
 		httpx.Fail(w, err)
 		return
 	}
+	if eventsProvided {
+		if err := h.repo.SetEvents(r.Context(), f.ID, eventCodes); err != nil {
+			httpx.Fail(w, err)
+			return
+		}
+	}
 
 	// Images are saved after the row exists, so a rejected file cannot leave an
 	// orphaned upload behind. A file that fails to save is reported but does
 	// not undo the listing - re-uploading one photo is easier than re-entering
 	// the whole venue.
-	// Save uploaded files to storage and database
-	hasUploadCover := false
-	if len(uploads) > 0 {
-		var vendorID string
-		if f.VendorID != nil {
-			vendorID = *f.VendorID
-		}
-		var failed []string
-		for i, fh := range uploads {
-			url, err := h.saveUpload(r.Context(), fh, storage.Image, f.ID, vendorID)
-			if err != nil {
-				failed = append(failed, err.Error())
-				continue
-			}
-			isCover := i == 0
-			if isCover {
-				hasUploadCover = true
-			}
-			if _, err := h.repo.Pool().Exec(r.Context(),
-				`INSERT INTO facility_images (facility_id, url, is_cover, sort_order)
-				 VALUES ($1,$2,$3,$4)`, f.ID, url, isCover, i); err != nil {
-				failed = append(failed, fh.Filename+": could not be recorded")
-				continue
-			}
-		}
-		if len(failed) > 0 {
-			logger.Warn("facility: some upload images rejected", "facilityId", f.ID, "errors", strings.Join(failed, "; "))
-		}
-	}
-
-	// Save JSON image URLs if provided
+	hasUploadCover := h.saveUploadedImages(r.Context(), f, uploads, 0, true)
 	if len(jsonImages) > 0 {
-		startIndex := len(uploads)
-		for i, img := range jsonImages {
-			isCover := img.IsCover && !hasUploadCover
-			if !hasUploadCover && i == 0 {
-				isCover = true
-				hasUploadCover = true
-			}
-			if _, err := h.repo.Pool().Exec(r.Context(),
-				`INSERT INTO facility_images (facility_id, url, is_cover, sort_order, status)
-				 VALUES ($1,$2,$3,$4,'READY')`, f.ID, img.URL, isCover, startIndex+i); err != nil {
-				logger.Error("facility: could not record image url", "facilityId", f.ID, "url", img.URL, logger.Err(err))
-			}
-		}
+		h.saveJSONImages(r.Context(), f.ID, jsonImages, len(uploads), hasUploadCover)
 	}
 
 	if reloaded, err := h.repo.Get(r.Context(), f.ID); err == nil {
@@ -574,21 +638,95 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req facilityReq
-	if !httpx.Decode(w, r, &req) {
+	uploads, ok := decodeFacilityRequest(w, r, &req)
+	if !ok {
 		return
 	}
+
+	existing, err := h.repo.Get(r.Context(), id)
+	if errors.Is(err, repository.ErrNotFound) {
+		response.Error(w, http.StatusNotFound, "Facility not found", "FACILITY_NOT_FOUND")
+		return
+	}
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+
 	var e validate.Errors
-	e.Required("Name", req.Name)
-	_, _, hbErrs := req.resolveHourlyBooking()
-	e = append(e, hbErrs...)
+	req.Name = strings.TrimSpace(req.Name)
+	req.Type = strings.ToUpper(strings.TrimSpace(req.Type))
+	if req.Type == "" {
+		req.Type = existing.Type
+	} else if !venuetype.Valid(req.Type) {
+		e = append(e, "Type must be HOTEL or HALL")
+	}
+
+	e = append(e, req.validateCommonFields()...)
+	eventCodes, eventsProvided, eventErrs := req.resolveEvents()
+	e = append(e, eventErrs...)
 	if len(e) > 0 {
 		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
 		return
 	}
+
+	var amenityIDs []string
+	amenitiesProvided := req.AmenityIDs != nil
+	if amenitiesProvided {
+		amenities, aerr := h.resolveAmenities(r.Context(), req.AmenityIDs, req.Type)
+		if aerr != nil {
+			var ae *amenityError
+			if errors.As(aerr, &ae) {
+				response.Error(w, http.StatusBadRequest, ae.msg, ae.code)
+				return
+			}
+			httpx.Fail(w, aerr)
+			return
+		}
+		amenityIDs = make([]string, len(amenities))
+		for i, a := range amenities {
+			amenityIDs[i] = a.ID
+		}
+	}
+
 	if err := h.repo.Update(r.Context(), id, req.toInput(0)); err != nil {
+		if isUniqueViolation(err) {
+			response.Error(w, http.StatusConflict,
+				"You already have a facility with this name", "FACILITY_EXISTS")
+			return
+		}
 		httpx.Fail(w, err)
 		return
 	}
+
+	if amenitiesProvided {
+		if err := h.repo.SetAmenities(r.Context(), id, amenityIDs); err != nil {
+			httpx.Fail(w, err)
+			return
+		}
+	}
+	if eventsProvided {
+		if err := h.repo.SetEvents(r.Context(), id, eventCodes); err != nil {
+			httpx.Fail(w, err)
+			return
+		}
+	}
+
+	jsonImages := req.extractImageInputs()
+	if len(jsonImages) > 0 {
+		repoImages := make([]repository.ImageInput, len(jsonImages))
+		for i, img := range jsonImages {
+			repoImages[i] = repository.ImageInput{URL: img.URL, IsCover: img.IsCover}
+		}
+		if err := h.repo.ReplaceImages(r.Context(), id, repoImages); err != nil {
+			httpx.Fail(w, err)
+			return
+		}
+		h.saveUploadedImages(r.Context(), existing, uploads, len(jsonImages), false)
+	} else if len(uploads) > 0 {
+		h.saveUploadedImages(r.Context(), existing, uploads, len(existing.Images), existing.CoverImage == nil)
+	}
+
 	f, err := h.repo.Get(r.Context(), id)
 	if err != nil {
 		httpx.Fail(w, err)

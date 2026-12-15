@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -453,5 +454,165 @@ func TestCreateHotelWithHourlyBookingRejectsMoreThanThreeOptionsViaHTTP(t *testi
 	_ = json.Unmarshal(rr.Body.Bytes(), &res)
 	if res.ErrorCode != "VALIDATION_ERROR" {
 		t.Errorf("expected VALIDATION_ERROR, got %s", res.ErrorCode)
+	}
+}
+
+func TestPutFacilitiesRouteReplacesPutHotels(t *testing.T) {
+	signer, _ := jwt.NewSigner("Zzzzz7xT2sQf6bR8mZ0nY5cJ1hW4eD2xPqRsNmLkJhGfEdCbA9Z8Y7W6V5U4T3", 24*time.Hour)
+	h := &Handler{signer: signer}
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	id := "123e4567-e89b-12d3-a456-426614174000"
+	_, patFac := mux.Handler(httptest.NewRequest(http.MethodPut, "/api/v1/facilities/"+id, nil))
+	if patFac != "PUT /api/v1/facilities/{id}" {
+		t.Fatalf("expected PUT /api/v1/facilities/{id}, got %q", patFac)
+	}
+
+	_, patHotel := mux.Handler(httptest.NewRequest(http.MethodPut, "/api/v1/hotels/"+id, nil))
+	if patHotel == "PUT /api/v1/hotels/{id}" {
+		t.Fatalf("PUT /api/v1/hotels/{id} should no longer be registered")
+	}
+}
+
+func TestFacilityReqUpdateHelpers(t *testing.T) {
+	omitted := facilityReq{Name: "H", Type: TypeHotel}
+	if omitted.toInput(1).HourlyBookingSet {
+		t.Errorf("expected HourlyBookingSet=false when omitted")
+	}
+
+	disabled := false
+	explicitOff := facilityReq{
+		Name:          "H",
+		Type:          TypeHotel,
+		HourlyBooking: &HourlyBookingReq{Enabled: &disabled},
+	}
+	inOff := explicitOff.toInput(1)
+	if !inOff.HourlyBookingSet || inOff.HourlyBookingEnabled {
+		t.Errorf("expected HourlyBookingSet=true and HourlyBookingEnabled=false, got %+v", inOff)
+	}
+
+	evReq := facilityReq{Events: []string{"wedding", "WEDDING", "UNKNOWN_EVENT"}}
+	codes, provided, errs := evReq.resolveEvents()
+	if !provided || len(codes) != 1 || codes[0] != "WEDDING" || len(errs) != 1 {
+		t.Errorf("unexpected resolveEvents result: codes=%v provided=%v errs=%v", codes, provided, errs)
+	}
+}
+
+func TestUpdateFacilityBothHotelAndHallDB(t *testing.T) {
+	ctx, pool := openVenueTestDB(t)
+	ownerID := seedVenueOwner(t, ctx, pool)
+	signer, _ := jwt.NewSigner("Zzzzz7xT2sQf6bR8mZ0nY5cJ1hW4eD2xPqRsNmLkJhGfEdCbA9Z8Y7W6V5U4T3", 24*time.Hour)
+	h := New(repository.New(pool), signer, nil)
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	token, _ := signer.Generate("owner@example.com", fmt.Sprintf("%d", ownerID), "ROLE_HALL_OWNER")
+
+	hotelID := seedVenueFacility(t, ctx, pool, ownerID, "Original Hotel", "HOTEL", "APPROVED", 3000, nil, "WEDDING")
+	hallID := seedVenueFacility(t, ctx, pool, ownerID, "Original Hall", "MARRIAGE_HALL", "APPROVED", 50000, nil, "WEDDING")
+
+	doPUT := func(id string, payload map[string]any) *httptest.ResponseRecorder {
+		b, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/facilities/"+id, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// 1. Update hotel with hourly packages, events, images, while omitting city (should be preserved).
+	rr := doPUT(hotelID, map[string]any{
+		"name":            "Updated Grand Hotel",
+		"type":            "HOTEL",
+		"basePricePerDay": 4200,
+		"starRating":      5,
+		"events":          []string{"RECEPTION", "ENGAGEMENT"},
+		"images": []map[string]any{
+			{"url": "https://example.com/updated-cover.jpg", "isCover": true},
+		},
+		"hourlyBooking": map[string]any{
+			"enabled": true,
+			"options": []map[string]any{
+				{"hours": 3, "price": 999},
+				{"hours": 6, "price": 1799},
+			},
+		},
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("update hotel failed (%d): %s", rr.Code, rr.Body.String())
+	}
+
+	// 2. Modify existing hourly package price (3h -> 1250) and change 6h -> 8h (1999).
+	rr = doPUT(hotelID, map[string]any{
+		"type": "HOTEL",
+		"hourlyBooking": map[string]any{
+			"enabled": true,
+			"options": []map[string]any{
+				{"hours": 3, "price": 1250},
+				{"hours": 8, "price": 1999},
+			},
+		},
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("modify hourly packages failed (%d): %s", rr.Code, rr.Body.String())
+	}
+
+	updatedHotel, err := h.repo.Get(ctx, hotelID)
+	if err != nil {
+		t.Fatalf("repo.Get hotel failed: %v", err)
+	}
+	if updatedHotel.Name != "Updated Grand Hotel" {
+		t.Errorf("expected name preserved/updated, got %q", updatedHotel.Name)
+	}
+	if updatedHotel.City == nil || *updatedHotel.City != "Bengaluru" {
+		t.Errorf("expected omitted city preserved as Bengaluru, got %v", updatedHotel.City)
+	}
+	if updatedHotel.HourlyBooking == nil || !updatedHotel.HourlyBooking.Enabled || len(updatedHotel.HourlyBooking.Options) != 2 {
+		t.Fatalf("unexpected hourlyBooking: %+v", updatedHotel.HourlyBooking)
+	}
+	if updatedHotel.HourlyBooking.Options[0].Hours != 3 || updatedHotel.HourlyBooking.Options[0].Price != 1250 ||
+		updatedHotel.HourlyBooking.Options[1].Hours != 8 || updatedHotel.HourlyBooking.Options[1].Price != 1999 {
+		t.Errorf("unexpected hourly options after modification: %+v", updatedHotel.HourlyBooking.Options)
+	}
+
+	// 3. Disable hourly booking via PUT.
+	rr = doPUT(hotelID, map[string]any{
+		"type":          "HOTEL",
+		"hourlyBooking": map[string]any{"enabled": false},
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("disable hourly booking failed (%d): %s", rr.Code, rr.Body.String())
+	}
+	disabledHotel, _ := h.repo.Get(ctx, hotelID)
+	if disabledHotel.HourlyBooking != nil && disabledHotel.HourlyBooking.Enabled {
+		t.Errorf("expected hourlyBooking disabled, got %+v", disabledHotel.HourlyBooking)
+	}
+
+	// 4. Reject hourly booking on HALL, and succeed updating HALL fields.
+	rr = doPUT(hallID, map[string]any{
+		"type": "HALL",
+		"hourlyBooking": map[string]any{
+			"enabled": true,
+			"options": []map[string]any{{"hours": 3, "price": 500}},
+		},
+	})
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when enabling hourlyBooking on HALL, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	rr = doPUT(hallID, map[string]any{
+		"name":            "Updated Royal Hall",
+		"type":            "HALL",
+		"capacityPax":     1200,
+		"basePricePerDay": 85000,
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("update hall failed (%d): %s", rr.Code, rr.Body.String())
+	}
+	updatedHall, _ := h.repo.Get(ctx, hallID)
+	if updatedHall.Name != "Updated Royal Hall" || updatedHall.CapacityPax == nil || *updatedHall.CapacityPax != 1200 {
+		t.Errorf("unexpected updated hall: %+v", updatedHall)
 	}
 }
