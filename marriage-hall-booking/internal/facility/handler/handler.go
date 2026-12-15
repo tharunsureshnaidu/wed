@@ -328,17 +328,17 @@ func (req *facilityReq) extractImageInputs() []imageInput {
 
 func (req facilityReq) toInput(ownerID int64) repository.CreateInput {
 	enabled, pkgs, _ := req.resolveHourlyBooking()
+	hourlySet := (req.HourlyBooking != nil && req.HourlyBooking.Enabled != nil) || req.HourlyBookingEnabled != nil || enabled
 	return repository.CreateInput{
 		OwnerID: ownerID, Name: req.Name, Description: req.Description,
 		Type: venuetype.Stored(req.Type),
 		City: req.City, FullAddress: req.FullAddress, State: req.State, Zipcode: req.Zipcode,
 		Country: req.Country, Lat: req.Lat, Lng: req.Lng,
-		StarRating: req.StarRating, CheckInTime: req.CheckInTime,
-		CheckOutTime: req.CheckOutTime, CapacityPax: req.CapacityPax, AreaSqft: req.AreaSqft,
-		BasePricePerDay: req.BasePricePerDay, SeatingCapacity: req.SeatingCapacity,
-		FloatingCapacity: req.FloatingCapacity, MinBookingSize: req.MinBookingSize,
-		HourlyBookingEnabled: enabled,
-		HourlyPackages:       pkgs,
+		StarRating: req.StarRating, CheckInTime: req.CheckInTime, CheckOutTime: req.CheckOutTime,
+		CapacityPax: req.CapacityPax, AreaSqft: req.AreaSqft, BasePricePerDay: req.BasePricePerDay,
+		SeatingCapacity: req.SeatingCapacity, FloatingCapacity: req.FloatingCapacity,
+		MinBookingSize: req.MinBookingSize,
+		HourlyBookingEnabled: enabled, HourlyBookingSet: hourlySet, HourlyPackages: pkgs,
 	}
 }
 
@@ -395,8 +395,13 @@ func (h *Handler) createWithType(w http.ResponseWriter, r *http.Request, forcedT
 	_, _, hbErrs := req.resolveHourlyBooking()
 	e = append(e, hbErrs...)
 
-	// Minimum 1 image is strictly required for Super Admin and Vendor
+	// Minimum 1 image is strictly required and every JSON image URL must be valid http(s) <= 500 chars.
 	jsonImages := req.extractImageInputs()
+	for _, img := range jsonImages {
+		u := img.URL
+		e.MaxLength("imageUrl", &u, 500)
+		e.URL("imageUrl", &u)
+	}
 	if len(uploads) == 0 && len(jsonImages) == 0 {
 		e = append(e, "At least one image is required")
 	}
@@ -411,7 +416,7 @@ func (h *Handler) createWithType(w http.ResponseWriter, r *http.Request, forcedT
 	// Java's assertIsVendor - an admin-created listing belongs to no vendor.
 	// Java's message names POST /api/v1/vendors, which exists in neither
 	// codebase; the business is created with PUT /api/v1/vendors/me.
-	if !middleware.HasRole(r.Context(), "ROLE_ADMIN") {
+	if !isAdminOrSuper(r.Context()) {
 		// A listing carries a contact real customers will use, so the vendor
 		// confirms theirs before publishing one. This is the only thing
 		// verification gates - a customer never has to verify to browse or
@@ -508,6 +513,10 @@ func (h *Handler) createWithType(w http.ResponseWriter, r *http.Request, forcedT
 	}
 
 	// Save JSON image URLs if provided
+	savedImages := 0
+	if hasUploadCover {
+		savedImages++
+	}
 	if len(jsonImages) > 0 {
 		startIndex := len(uploads)
 		for i, img := range jsonImages {
@@ -520,8 +529,15 @@ func (h *Handler) createWithType(w http.ResponseWriter, r *http.Request, forcedT
 				`INSERT INTO facility_images (facility_id, url, is_cover, sort_order, status)
 				 VALUES ($1,$2,$3,$4,'READY')`, f.ID, img.URL, isCover, startIndex+i); err != nil {
 				logger.Error("facility: could not record image url", "facilityId", f.ID, "url", img.URL, logger.Err(err))
+			} else {
+				savedImages++
 			}
 		}
+	}
+	if savedImages == 0 && (len(uploads) > 0 || len(jsonImages) > 0) {
+		_ = h.repo.SoftDelete(r.Context(), f.ID)
+		response.Error(w, http.StatusBadRequest, "At least one valid image upload is required", "INVALID_FILE")
+		return
 	}
 
 	if reloaded, err := h.repo.Get(r.Context(), f.ID); err == nil {
@@ -557,7 +573,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	// A venue the list would hide is hidden here too, except from its owner
 	// and admins. 404, not 403: a rejected listing is simply not there.
 	userID, _ := middleware.UserID(r.Context())
-	if !venuetype.Live(f.Status) && f.OwnerID != userID && !middleware.HasRole(r.Context(), domain.RoleAdmin) {
+	if !venuetype.Live(f.Status) && f.OwnerID != userID && !isAdminOrSuper(r.Context()) {
 		response.Error(w, http.StatusNotFound, "Facility not found", "FACILITY_NOT_FOUND")
 		return
 	}
@@ -573,12 +589,25 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	existing, err := h.repo.Get(r.Context(), id)
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
 	var req facilityReq
 	if !httpx.Decode(w, r, &req) {
 		return
 	}
+	// Never trust caller-supplied type during update to bypass hall hourly guard.
+	req.Type = existing.Type
 	var e validate.Errors
 	e.Required("Name", req.Name)
+	if req.StarRating != nil && (*req.StarRating < 1 || *req.StarRating > 5) {
+		e = append(e, "Star rating must be between 1 and 5")
+	}
+	if req.BasePricePerDay != nil && *req.BasePricePerDay < 0 {
+		e = append(e, "Base price cannot be negative")
+	}
 	_, _, hbErrs := req.resolveHourlyBooking()
 	e = append(e, hbErrs...)
 	if len(e) > 0 {

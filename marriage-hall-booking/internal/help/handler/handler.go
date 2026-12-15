@@ -57,9 +57,11 @@ func (h *Handler) Register(mux *http.ServeMux) {
 		return middleware.Chain(fn, auth, middleware.RequireRole(domain.RoleSuperAdmin))
 	}
 
-	// Authenticated User Endpoints
+	// Authenticated User Endpoints (including HELP-02 /support/queries alias)
 	mux.Handle("POST /api/v1/help/messages", auth(http.HandlerFunc(h.submit)))
 	mux.Handle("GET /api/v1/help/messages", auth(http.HandlerFunc(h.listMine)))
+	mux.Handle("POST /api/v1/support/queries", auth(http.HandlerFunc(h.submit)))
+	mux.Handle("GET /api/v1/support/queries", auth(http.HandlerFunc(h.listMine)))
 
 	// Super Admin Endpoints (ROLE_SUPER_ADMIN only)
 	mux.Handle("GET /api/v1/super-admin/help/messages", superAdmin(h.list))
@@ -284,6 +286,14 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 	response.OK(w, "Help center message deleted successfully", nil)
 }
 
+var helpIST = func() *time.Location {
+	loc, err := time.LoadLocation("Asia/Kolkata")
+	if err != nil {
+		return time.FixedZone("IST", 5*3600+30*60)
+	}
+	return loc
+}()
+
 func parseDate(val string, endOfDay bool) (*time.Time, error) {
 	val = strings.TrimSpace(val)
 	if val == "" {
@@ -295,18 +305,18 @@ func parseDate(val string, endOfDay bool) (*time.Time, error) {
 		return &t, nil
 	}
 
-	// 2. YYYY-MM-DD
-	if t, err := time.Parse("2006-01-02", val); err == nil {
+	// 2. YYYY-MM-DD (interpreted in IST for India calendar day boundaries)
+	if t, err := time.ParseInLocation("2006-01-02", val, helpIST); err == nil {
 		if endOfDay {
-			t = time.Date(t.Year(), t.Month(), t.Day(), 23, 59, 59, 999999999, time.UTC)
+			t = time.Date(t.Year(), t.Month(), t.Day(), 23, 59, 59, 999999999, helpIST)
 		} else {
-			t = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+			t = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, helpIST)
 		}
 		return &t, nil
 	}
 
 	// 3. YYYY-MM-DD HH:MM:SS
-	if t, err := time.Parse("2006-01-02 15:04:05", val); err == nil {
+	if t, err := time.ParseInLocation("2006-01-02 15:04:05", val, helpIST); err == nil {
 		return &t, nil
 	}
 

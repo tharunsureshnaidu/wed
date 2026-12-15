@@ -404,3 +404,62 @@ func TestCashfreeEnvironmentMatching(t *testing.T) {
 		t.Errorf("expected production checkout URL, got %q", prodClient.checkoutBaseURL)
 	}
 }
+
+func TestMockProviderHonorsConfiguredWebhookSecret(t *testing.T) {
+	const customSecret = "configured-secret-xyz-123"
+	svc := New(nil, nil, customSecret)
+	body := []byte(`{"orderId":"ord_1","status":"SUCCESS"}`)
+
+	macCustom := hmac.New(sha256.New, []byte(customSecret))
+	_, _ = macCustom.Write(body)
+	validSig := base64.StdEncoding.EncodeToString(macCustom.Sum(nil))
+	if !svc.VerifySignature(body, validSig) {
+		t.Fatal("expected configured webhook secret signature to pass")
+	}
+
+	macHardcoded := hmac.New(sha256.New, []byte("mock-cashfree-secret"))
+	_, _ = macHardcoded.Write(body)
+	hardcodedSig := base64.StdEncoding.EncodeToString(macHardcoded.Sum(nil))
+	if svc.VerifySignature(body, hardcodedSig) {
+		t.Fatal("expected hardcoded mock-cashfree-secret signature to be rejected when custom secret is configured")
+	}
+}
+
+func TestCashfreeOrderIDUniquenessAndEscapedStatus(t *testing.T) {
+	var seenOrderPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/pg/orders" {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			oid, _ := body["order_id"].(string)
+			_, _ = w.Write([]byte(`{"order_id":"` + oid + `","order_amount":1000,"order_currency":"INR","payment_session_id":"sess"}`))
+			return
+		}
+		seenOrderPath = r.URL.RawPath
+		if seenOrderPath == "" {
+			seenOrderPath = r.URL.Path
+		}
+		_, _ = w.Write([]byte(`{"order_id":"ord/a b","order_status":"PAID","order_amount":1000,"order_currency":"INR"}`))
+	}))
+	defer server.Close()
+
+	client := NewCashfreeClient("sandbox", "TEST1", "cfsk_ma_test_1", "wh", server.URL, "https://api.example.com")
+	o1, err := client.CreateOrder(context.Background(), "b1", 1, 1000, "INR", "u@e.com", "9876543210")
+	if err != nil {
+		t.Fatalf("first CreateOrder failed: %v", err)
+	}
+	o2, err := client.CreateOrder(context.Background(), "b1", 1, 1000, "INR", "u@e.com", "9876543210")
+	if err != nil {
+		t.Fatalf("second CreateOrder failed: %v", err)
+	}
+	if o1.OrderID == o2.OrderID {
+		t.Fatalf("expected unique order IDs within same second, got %q twice", o1.OrderID)
+	}
+	if _, err := client.GetOrderStatus(context.Background(), "ord/a b"); err != nil {
+		t.Fatalf("GetOrderStatus failed: %v", err)
+	}
+	if seenOrderPath != "/pg/orders/ord%2Fa%20b" {
+		t.Fatalf("expected URL-escaped order path /pg/orders/ord%%2Fa%%20b, got %q", seenOrderPath)
+	}
+}

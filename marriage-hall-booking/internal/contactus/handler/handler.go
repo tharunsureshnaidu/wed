@@ -109,7 +109,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 // getByID fetches a single contact inquiry by ID for administrators.
 func (h *Handler) getByID(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if id == "" {
+	if !httpx.ValidUUID(id) {
 		response.Error(w, http.StatusBadRequest, "Invalid contact request ID", "VALIDATION_ERROR")
 		return
 	}
@@ -126,7 +126,7 @@ func (h *Handler) getByID(w http.ResponseWriter, r *http.Request) {
 // update allows administrators to update the status and adminResponse of a contact inquiry.
 func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if id == "" {
+	if !httpx.ValidUUID(id) {
 		response.Error(w, http.StatusBadRequest, "Invalid contact request ID", "VALIDATION_ERROR")
 		return
 	}
@@ -148,7 +148,7 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 // delete marks a contact inquiry as soft-deleted for administrators.
 func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if id == "" {
+	if !httpx.ValidUUID(id) {
 		response.Error(w, http.StatusBadRequest, "Invalid contact request ID", "VALIDATION_ERROR")
 		return
 	}

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/auth/domain"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/payment/service"
@@ -247,12 +248,10 @@ func normalizeWebhookPayload(body []byte) (service.WebhookPayload, error) {
 	switch status {
 	case "SUCCESS":
 		p.Status = "SUCCESS"
-	case "FAILED", "USER_DROPPED", "CANCELLED", "PENDING":
-		if status == "PENDING" {
-			p.Status = "PENDING"
-		} else {
-			p.Status = "FAILED"
-		}
+	case "FAILED", "USER_DROPPED", "CANCELLED", "VOID":
+		p.Status = "FAILED"
+	case "PENDING", "FLAGGED":
+		p.Status = "PENDING"
 	}
 	if p.Status == "" {
 		switch {
@@ -260,7 +259,16 @@ func normalizeWebhookPayload(body []byte) (service.WebhookPayload, error) {
 			p.Status = "SUCCESS"
 		case strings.Contains(strings.ToUpper(eventType), "FAILED"):
 			p.Status = "FAILED"
+		case eventType != "":
+			p.Status = "PENDING"
 		}
+	}
+	p.Currency = strings.ToUpper(strings.TrimSpace(jsonID(payment["payment_currency"])))
+	if p.Currency == "" {
+		p.Currency = strings.ToUpper(strings.TrimSpace(jsonID(order["order_currency"])))
+	}
+	if p.Currency == "" {
+		p.Currency = strings.ToUpper(strings.TrimSpace(jsonID(envelope["currency"])))
 	}
 	if amount, ok := jsonFloat(payment["payment_amount"]); ok {
 		p.Amount = amount
@@ -346,7 +354,12 @@ func (h *Handler) refund(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID, _ := middleware.UserID(r.Context())
-	id, err := h.svc.Refund(r.Context(), paymentID, amount, r.URL.Query().Get("reason"),
+	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
+	if utf8.RuneCountInString(reason) > 255 {
+		response.Error(w, http.StatusBadRequest, "Refund reason must be at most 255 characters", "VALIDATION_ERROR")
+		return
+	}
+	id, err := h.svc.Refund(r.Context(), paymentID, amount, reason,
 		userID, isAdminOrSuper(r))
 	if err != nil {
 		httpx.Fail(w, err)

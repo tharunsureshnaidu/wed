@@ -35,7 +35,9 @@ func (s *TokenService) Issue(ctx context.Context, u *domain.User, ip, device str
 	// The new token's iat must land strictly after an earlier logout's cutoff,
 	// or a user who logs out could not log back in. The cutoff itself stays, so
 	// tokens from before it remain dead.
-	s.revoker.WaitPast(ctx, u.ID)
+	if s.revoker != nil {
+		s.revoker.WaitPast(ctx, u.ID)
+	}
 
 	access, err = s.signer.Generate(u.Username(), strconv.FormatInt(u.ID, 10), u.AllRoles()...)
 	if err != nil {
@@ -54,6 +56,63 @@ func (s *TokenService) Issue(ctx context.Context, u *domain.User, ip, device str
 		return "", "", err
 	}
 	return access, refresh, nil
+}
+
+// RotateAndIssue validates the user and swaps the old refresh token for a fresh
+// pair inside a single database transaction so the old token is never burned
+// unless the replacement token persists cleanly.
+func (s *TokenService) RotateAndIssue(
+	ctx context.Context,
+	raw, ip, device string,
+	loadAndValidate func(ctx context.Context, userID int64) (*domain.User, error),
+) (access, refresh string, user *domain.User, err error) {
+	buf := make([]byte, 32)
+	if _, err = rand.Read(buf); err != nil {
+		return "", "", nil, err
+	}
+	refresh = base64.RawURLEncoding.EncodeToString(buf)
+
+	userID, err := s.repo.RotateRefreshTokenTx(
+		ctx,
+		hashCode(raw),
+		hashCode(refresh),
+		ip,
+		device,
+		time.Now().Add(s.refreshTTL),
+		func(ctx context.Context, uid int64) error {
+			u, loadErr := loadAndValidate(ctx, uid)
+			if loadErr != nil {
+				return loadErr
+			}
+			user = u
+			return nil
+		},
+	)
+	if err != nil {
+		if errors.Is(err, repository.ErrReuseDetected) {
+			if revErr := s.RevokeAll(ctx, userID); revErr != nil {
+				return "", "", nil, revErr
+			}
+			return "", "", nil, apperr.Unauthorized("TOKEN_REUSE_DETECTED",
+				"Token reuse detected. All sessions revoked. Please login again.")
+		}
+		if errors.Is(err, repository.ErrInvalidRefresh) {
+			return "", "", nil, apperr.Unauthorized("INVALID_REFRESH_TOKEN", "Invalid refresh token")
+		}
+		if errors.Is(err, repository.ErrExpiredRefresh) {
+			return "", "", nil, apperr.Unauthorized("REFRESH_TOKEN_EXPIRED", "Refresh token is expired")
+		}
+		return "", "", nil, err
+	}
+
+	if s.revoker != nil {
+		s.revoker.WaitPast(ctx, user.ID)
+	}
+	access, err = s.signer.Generate(user.Username(), strconv.FormatInt(user.ID, 10), user.AllRoles()...)
+	if err != nil {
+		return "", "", nil, err
+	}
+	return access, refresh, user, nil
 }
 
 // Rotate validates a refresh token and burns it, returning the owning user id.
@@ -94,18 +153,11 @@ func (s *TokenService) Rotate(ctx context.Context, raw string) (int64, error) {
 	return t.UserID, nil
 }
 
-// Revoke ends the session the refresh token belongs to - the access tokens
-// included. Revoking only the refresh token would leave the caller logged in
-// until their current access token expired.
+// Revoke ends the single session this refresh token belongs to without
+// invalidating the user's other active devices (use RevokeAll for logout-all).
 func (s *TokenService) Revoke(ctx context.Context, raw string) error {
-	userID, err := s.repo.RevokeRefreshTokenByHash(ctx, hashCode(raw))
-	if err != nil {
-		return err
-	}
-	if userID == 0 {
-		return nil // unknown token: nothing to end, and nothing to leak either
-	}
-	return s.killAccessTokens(ctx, userID)
+	_, err := s.repo.RevokeRefreshTokenByHash(ctx, hashCode(raw))
+	return err
 }
 
 func (s *TokenService) RevokeAll(ctx context.Context, userID int64) error {

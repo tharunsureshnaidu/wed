@@ -130,7 +130,8 @@ func (h *Handler) load(w http.ResponseWriter, r *http.Request) (*quoteParty, boo
 	userID, _ := middleware.UserID(r.Context())
 	q.IsCustomer = userID == q.CustomerID
 	q.IsOwner = userID == q.OwnerID
-	if !q.IsCustomer && !q.IsOwner && !middleware.HasRole(r.Context(), domain.RoleAdmin) {
+	isAdmin := middleware.HasRole(r.Context(), domain.RoleAdmin) || middleware.HasRole(r.Context(), domain.RoleSuperAdmin)
+	if !q.IsCustomer && !q.IsOwner && !isAdmin {
 		response.Error(w, http.StatusNotFound, "Quote not found", "QUOTE_NOT_FOUND")
 		return nil, false
 	}
@@ -770,7 +771,8 @@ func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
 			"Only a quoted or countered quote can be accepted", "INVALID_STATUS_TRANSITION")
 		return
 	}
-	if !canAccept(q.Status, q.IsCustomer, q.IsOwner, middleware.HasRole(r.Context(), domain.RoleAdmin)) {
+	isAdmin := middleware.HasRole(r.Context(), domain.RoleAdmin) || middleware.HasRole(r.Context(), domain.RoleSuperAdmin)
+	if !canAccept(q.Status, q.IsCustomer, q.IsOwner, isAdmin) {
 		response.Error(w, http.StatusForbidden,
 			"Only the other party can accept this offer", "NOT_YOUR_OFFER_TO_ACCEPT")
 		return
@@ -1033,7 +1035,8 @@ func (h *Handler) convert(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !q.IsCustomer && !middleware.HasRole(r.Context(), domain.RoleAdmin) {
+	isAdmin := middleware.HasRole(r.Context(), domain.RoleAdmin) || middleware.HasRole(r.Context(), domain.RoleSuperAdmin)
+	if !q.IsCustomer && !isAdmin {
 		response.Error(w, http.StatusForbidden,
 			"Only the customer can convert their quote", "NOT_QUOTE_CUSTOMER")
 		return

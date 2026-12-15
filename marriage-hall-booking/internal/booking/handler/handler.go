@@ -115,7 +115,10 @@ type venueReq struct {
 	AdminCouponCode  string   `json:"adminCouponCode"`  // optional
 	VendorCouponCode string   `json:"vendorCouponCode"` // optional
 
-	IdempotentKey string `json:"idempotentKey"`
+	IdempotentKey string  `json:"idempotentKey"`
+	GuestName     *string `json:"guestName"`
+	GuestEmail    *string `json:"guestEmail"`
+	GuestPhone    *string `json:"guestPhone"`
 }
 
 type hallReq = venueReq
@@ -270,6 +273,31 @@ func (h *Handler) createVenue(w http.ResponseWriter, r *http.Request) {
 	if req.EventType != nil && strings.TrimSpace(*req.EventType) != "" && !eventtypes.ValidEventCode(*req.EventType) {
 		e = append(e, "eventType is not a known event - see GET /api/v1/events")
 	}
+	if len(req.PackageIDs) > 20 {
+		e = append(e, "At most 20 packages per booking")
+	} else {
+		seenPkg := make(map[string]bool, len(req.PackageIDs))
+		for _, pid := range req.PackageIDs {
+			np := strings.ToLower(strings.TrimSpace(pid))
+			if !httpx.ValidUUID(np) {
+				e = append(e, "packageIds contains an invalid UUID")
+				break
+			}
+			if seenPkg[np] {
+				e = append(e, "packageIds contains duplicate IDs")
+				break
+			}
+			seenPkg[np] = true
+		}
+	}
+	e.MaxLength("guestName", req.GuestName, 100)
+	e.MaxLength("guestEmail", req.GuestEmail, 100)
+	e.Email("guestEmail", req.GuestEmail)
+	e.MaxLength("guestPhone", req.GuestPhone, 20)
+	e.Phone("guestPhone", req.GuestPhone)
+	if len([]rune(req.IdempotentKey)) > 100 {
+		e = append(e, "idempotentKey must be at most 100 characters")
+	}
 	if len(e) > 0 {
 		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
 		return
@@ -323,6 +351,7 @@ func (h *Handler) createVenue(w http.ResponseWriter, r *http.Request) {
 		StartTime: startTime, EndTime: endTime,
 		GuestCount: req.GuestCount, RoomCount: req.RoomCount, EventType: eventType,
 		SlotType: slot, PackageIDs: req.PackageIDs, IdempotentKey: req.IdempotentKey,
+		GuestName: req.GuestName, GuestEmail: req.GuestEmail, GuestPhone: req.GuestPhone,
 		CouponCode:       strings.TrimSpace(req.CouponCode),
 		CouponCodes:      codes,
 		AdminCouponCode:  strings.TrimSpace(req.AdminCouponCode),
@@ -385,6 +414,34 @@ func (h *Handler) createHotel(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Rooms) == 0 {
 		e = append(e, "At least one room is required")
+	} else if len(req.Rooms) > 20 {
+		e = append(e, "At most 20 room lines per booking")
+	} else {
+		seenRooms := make(map[string]bool, len(req.Rooms))
+		for _, room := range req.Rooms {
+			rid := strings.ToLower(strings.TrimSpace(room.RoomTypeID))
+			if !httpx.ValidUUID(rid) {
+				e = append(e, "rooms contains an invalid roomTypeId")
+				break
+			}
+			if seenRooms[rid] {
+				e = append(e, "rooms contains duplicate roomTypeId")
+				break
+			}
+			seenRooms[rid] = true
+			if room.Quantity <= 0 || room.Quantity > 100 {
+				e = append(e, "room quantity must be between 1 and 100")
+				break
+			}
+		}
+	}
+	e.MaxLength("guestName", req.GuestName, 100)
+	e.MaxLength("guestEmail", req.GuestEmail, 100)
+	e.Email("guestEmail", req.GuestEmail)
+	e.MaxLength("guestPhone", req.GuestPhone, 20)
+	e.Phone("guestPhone", req.GuestPhone)
+	if len([]rune(req.IdempotentKey)) > 100 {
+		e = append(e, "idempotentKey must be at most 100 characters")
 	}
 	if len(e) > 0 {
 		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
@@ -485,12 +542,27 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 			httpx.Fail(w, err)
 			return
 		}
-		response.OK(w, "Bookings retrieved successfully", httpx.NewPaged([]repository.Booking{*b}, 1, 1, 1))
+		response.OK(w, "Bookings retrieved successfully", httpx.NewPaged([]repository.Booking{*b}, 0, 1, 1))
 		return
 	}
 
+	status := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
+	if status == "ALL" {
+		status = ""
+	} else if status == "CANCELED" {
+		status = "CANCELLED"
+	}
+	if status != "" {
+		switch status {
+		case "PENDING", "CONFIRMED", "COMPLETED", "CANCELLED", "REJECTED", "EXPIRED":
+		default:
+			response.Error(w, http.StatusBadRequest, "Invalid booking status filter", "VALIDATION_ERROR")
+			return
+		}
+	}
+
 	page, size := httpx.Page(r)
-	items, total, err := h.svc.List(r.Context(), userID, page, size)
+	items, total, err := h.svc.List(r.Context(), userID, status, page, size)
 	if err != nil {
 		httpx.Fail(w, err)
 		return

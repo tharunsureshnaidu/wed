@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/venuetype"
 )
@@ -187,10 +188,23 @@ func (r *Repo) GetFacilityStoredType(ctx context.Context, facilityID string) (st
 }
 
 func (r *Repo) AddFavourite(ctx context.Context, userID int64, facilityID string) error {
+	var exists bool
+	if err := r.db.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM facilities WHERE id = $1 AND is_deleted = FALSE)`,
+		facilityID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return ErrNotFound
+	}
 	_ = r.EnsureProfile(ctx, userID, "User", nil)
 	_, err := r.db.Exec(ctx,
 		`INSERT INTO favourite_facilities (user_profile_id, facility_id) VALUES ($1, $2)
 		 ON CONFLICT (user_profile_id, facility_id) DO NOTHING`, userID, facilityID)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+		return ErrNotFound
+	}
 	return err
 }
 
@@ -210,7 +224,6 @@ func (r *Repo) RemoveFavouriteTyped(ctx context.Context, userID int64, facilityI
 		        SELECT 1 FROM facilities
 		         WHERE id = $2
 		           AND type = $3
-		           AND is_deleted = FALSE
 		    )`,
 		userID, facilityID, storedType)
 	return err

@@ -12,10 +12,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -86,7 +86,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	// "Vendor" is ROLE_HALL_OWNER - there is no ROLE_VENDOR in this codebase.
 	owner := func(fn http.HandlerFunc) http.Handler {
 		return middleware.Chain(fn, auth,
-			middleware.RequireRole(domain.RoleHallOwner, domain.RoleAdmin))
+			middleware.RequireRole(domain.RoleHallOwner, domain.RoleAdmin, domain.RoleSuperAdmin))
 	}
 
 	mux.Handle("POST /api/v1/coupons", owner(h.create))
@@ -112,7 +112,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	// facilityId in the request at all, rather than "leave facilityId out on
 	// POST /coupons" - which used to create a coupon valid on hotels too.
 	admin := func(fn http.HandlerFunc) http.Handler {
-		return middleware.Chain(fn, auth, middleware.RequireRole(domain.RoleAdmin))
+		return middleware.Chain(fn, auth, middleware.RequireRole(domain.RoleAdmin, domain.RoleSuperAdmin))
 	}
 	mux.Handle("POST /api/v1/admin/coupons", admin(h.adminCreate))
 	mux.Handle("GET /api/v1/admin/coupons", admin(h.adminList))
@@ -217,31 +217,49 @@ func (h *Handler) decodeCouponReq(w http.ResponseWriter, r *http.Request) (*coup
 				req.DiscountType = v
 			}
 			if v := strings.TrimSpace(r.FormValue("discountValue")); v != "" {
-				if f, err := strconv.ParseFloat(v, 64); err == nil {
-					req.DiscountValue = f
+				f, err := strconv.ParseFloat(v, 64)
+				if err != nil {
+					response.Error(w, http.StatusBadRequest, "discountValue must be a valid number", "VALIDATION_ERROR")
+					return nil, nil, false
 				}
+				req.DiscountValue = f
 			} else if v := strings.TrimSpace(r.FormValue("discount_value")); v != "" {
-				if f, err := strconv.ParseFloat(v, 64); err == nil {
-					req.DiscountValue = f
+				f, err := strconv.ParseFloat(v, 64)
+				if err != nil {
+					response.Error(w, http.StatusBadRequest, "discount_value must be a valid number", "VALIDATION_ERROR")
+					return nil, nil, false
 				}
+				req.DiscountValue = f
 			}
 			if v := strings.TrimSpace(r.FormValue("maxDiscount")); v != "" {
-				if f, err := strconv.ParseFloat(v, 64); err == nil {
-					req.MaxDiscount = &f
+				f, err := strconv.ParseFloat(v, 64)
+				if err != nil {
+					response.Error(w, http.StatusBadRequest, "maxDiscount must be a valid number", "VALIDATION_ERROR")
+					return nil, nil, false
 				}
+				req.MaxDiscount = &f
 			} else if v := strings.TrimSpace(r.FormValue("max_discount")); v != "" {
-				if f, err := strconv.ParseFloat(v, 64); err == nil {
-					req.MaxDiscount = &f
+				f, err := strconv.ParseFloat(v, 64)
+				if err != nil {
+					response.Error(w, http.StatusBadRequest, "max_discount must be a valid number", "VALIDATION_ERROR")
+					return nil, nil, false
 				}
+				req.MaxDiscount = &f
 			}
 			if v := strings.TrimSpace(r.FormValue("minBookingAmount")); v != "" {
-				if f, err := strconv.ParseFloat(v, 64); err == nil {
-					req.MinBookingAmount = &f
+				f, err := strconv.ParseFloat(v, 64)
+				if err != nil {
+					response.Error(w, http.StatusBadRequest, "minBookingAmount must be a valid number", "VALIDATION_ERROR")
+					return nil, nil, false
 				}
+				req.MinBookingAmount = &f
 			} else if v := strings.TrimSpace(r.FormValue("min_booking_amount")); v != "" {
-				if f, err := strconv.ParseFloat(v, 64); err == nil {
-					req.MinBookingAmount = &f
+				f, err := strconv.ParseFloat(v, 64)
+				if err != nil {
+					response.Error(w, http.StatusBadRequest, "min_booking_amount must be a valid number", "VALIDATION_ERROR")
+					return nil, nil, false
 				}
+				req.MinBookingAmount = &f
 			}
 			if v := strings.TrimSpace(r.FormValue("validFrom")); v != "" {
 				req.ValidFrom = &v
@@ -262,20 +280,44 @@ func (h *Handler) decodeCouponReq(w http.ResponseWriter, r *http.Request) (*coup
 				req.ValidUntil = &v
 			}
 			if v := strings.TrimSpace(r.FormValue("usageLimit")); v != "" {
-				if n, err := strconv.Atoi(v); err == nil {
-					req.UsageLimit = &n
+				n, err := strconv.Atoi(v)
+				if err != nil {
+					response.Error(w, http.StatusBadRequest, "usageLimit must be a valid integer", "VALIDATION_ERROR")
+					return nil, nil, false
 				}
+				req.UsageLimit = &n
 			} else if v := strings.TrimSpace(r.FormValue("usage_limit")); v != "" {
-				if n, err := strconv.Atoi(v); err == nil {
-					req.UsageLimit = &n
+				n, err := strconv.Atoi(v)
+				if err != nil {
+					response.Error(w, http.StatusBadRequest, "usage_limit must be a valid integer", "VALIDATION_ERROR")
+					return nil, nil, false
 				}
+				req.UsageLimit = &n
 			}
 			if v := strings.TrimSpace(r.FormValue("isActive")); v != "" {
-				b := strings.EqualFold(v, "true") || v == "1"
-				req.IsActive = &b
+				switch strings.ToLower(v) {
+				case "true", "1":
+					b := true
+					req.IsActive = &b
+				case "false", "0":
+					b := false
+					req.IsActive = &b
+				default:
+					response.Error(w, http.StatusBadRequest, "isActive must be true or false", "VALIDATION_ERROR")
+					return nil, nil, false
+				}
 			} else if v := strings.TrimSpace(r.FormValue("is_active")); v != "" {
-				b := strings.EqualFold(v, "true") || v == "1"
-				req.IsActive = &b
+				switch strings.ToLower(v) {
+				case "true", "1":
+					b := true
+					req.IsActive = &b
+				case "false", "0":
+					b := false
+					req.IsActive = &b
+				default:
+					response.Error(w, http.StatusBadRequest, "is_active must be true or false", "VALIDATION_ERROR")
+					return nil, nil, false
+				}
 			}
 			if v := strings.TrimSpace(r.FormValue("appliesTo")); v != "" {
 				req.AppliesTo = &v
@@ -345,30 +387,9 @@ func (h *Handler) processBannerImage(ctx context.Context, fh *multipart.FileHead
 		defer f.Close()
 
 		head := make([]byte, 512)
-		n, _ := f.Read(head)
+		n, _ := io.ReadFull(f, head)
 		ct := http.DetectContentType(head[:n])
 		ext, ok := bannerImageTypes[ct]
-		if !ok {
-			fileExt := strings.ToLower(filepath.Ext(fh.Filename))
-			switch fileExt {
-			case ".jpg", ".jpeg":
-				ct = "image/jpeg"
-				ext = ".jpg"
-				ok = true
-			case ".png":
-				ct = "image/png"
-				ext = ".png"
-				ok = true
-			case ".webp":
-				ct = "image/webp"
-				ext = ".webp"
-				ok = true
-			case ".gif":
-				ct = "image/gif"
-				ext = ".gif"
-				ok = true
-			}
-		}
 		if !ok {
 			return nil, errors.New("banner image must be a JPEG, PNG, WebP or GIF image")
 		}
@@ -402,54 +423,53 @@ func (h *Handler) processBannerImage(ctx context.Context, fh *multipart.FileHead
 
 	if rawBanner != nil && strings.TrimSpace(*rawBanner) != "" {
 		str := strings.TrimSpace(*rawBanner)
-		if strings.HasPrefix(str, "data:image/") {
+		if strings.HasPrefix(strings.ToLower(str), "data:") {
 			comma := strings.Index(str, ",")
-			if comma != -1 {
-				header := str[:comma]
-				data := str[comma+1:]
-				decoded, err := base64.StdEncoding.DecodeString(data)
-				if err != nil {
-					return nil, errors.New("invalid base64 banner image data")
-				}
-				if int64(len(decoded)) > maxBannerImageSize {
-					return nil, errors.New("banner image must be 5 MB or smaller")
-				}
-				ct := "image/jpeg"
-				ext := ".jpg"
-				if strings.Contains(header, "image/png") {
-					ct = "image/png"
-					ext = ".png"
-				} else if strings.Contains(header, "image/webp") {
-					ct = "image/webp"
-					ext = ".webp"
-				} else if strings.Contains(header, "image/gif") {
-					ct = "image/gif"
-					ext = ".gif"
-				}
-
-				store := h.getStore()
-				facID := ""
-				if facilityID != nil {
-					facID = *facilityID
-				}
-				venID := ""
-				if vendorID != nil {
-					venID = *vendorID
-				}
-				res, err := store.Put(ctx, storage.Upload{
-					Kind:        storage.Image,
-					Body:        bytes.NewReader(decoded),
-					Size:        int64(len(decoded)),
-					ContentType: ct,
-					Ext:         ext,
-					FacilityID:  facID,
-					VendorID:    venID,
-				})
-				if err != nil {
-					return nil, fmt.Errorf("could not store banner image: %w", err)
-				}
-				return &res.URL, nil
+			if comma == -1 {
+				return nil, errors.New("invalid base64 banner image data")
 			}
+			data := str[comma+1:]
+			decoded, err := base64.StdEncoding.DecodeString(data)
+			if err != nil {
+				return nil, errors.New("invalid base64 banner image data")
+			}
+			if int64(len(decoded)) > maxBannerImageSize {
+				return nil, errors.New("banner image must be 5 MB or smaller")
+			}
+			sniffed := http.DetectContentType(decoded)
+			ext, ok := bannerImageTypes[sniffed]
+			if !ok {
+				return nil, errors.New("banner image must be a JPEG, PNG, WebP or GIF image")
+			}
+
+			store := h.getStore()
+			facID := ""
+			if facilityID != nil {
+				facID = *facilityID
+			}
+			venID := ""
+			if vendorID != nil {
+				venID = *vendorID
+			}
+			res, err := store.Put(ctx, storage.Upload{
+				Kind:        storage.Image,
+				Body:        bytes.NewReader(decoded),
+				Size:        int64(len(decoded)),
+				ContentType: sniffed,
+				Ext:         ext,
+				FacilityID:  facID,
+				VendorID:    venID,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("could not store banner image: %w", err)
+			}
+			return &res.URL, nil
+		}
+		var urlErrs validate.Errors
+		urlErrs.MaxLength("bannerImage", &str, 500)
+		urlErrs.URL("bannerImage", &str)
+		if len(urlErrs) > 0 {
+			return nil, errors.New(urlErrs.Message())
 		}
 		return &str, nil
 	}
@@ -459,6 +479,13 @@ func (h *Handler) processBannerImage(ctx context.Context, fh *multipart.FileHead
 
 func (r couponReq) validateInto(e *validate.Errors) (from, until *time.Time) {
 	e.Required("Code", r.Code)
+	trimmedCode := strings.TrimSpace(r.Code)
+	if len([]rune(trimmedCode)) > 50 {
+		*e = append(*e, "code must be at most 50 characters")
+	}
+	if math.IsNaN(r.DiscountValue) || math.IsInf(r.DiscountValue, 0) {
+		*e = append(*e, "discountValue must be a finite number")
+	}
 	switch strings.ToUpper(r.DiscountType) {
 	case "PERCENT":
 		if r.DiscountValue <= 0 || r.DiscountValue > 100 {
@@ -471,8 +498,14 @@ func (r couponReq) validateInto(e *validate.Errors) (from, until *time.Time) {
 	default:
 		*e = append(*e, "discountType must be PERCENT or FLAT")
 	}
-	if r.MaxDiscount != nil && *r.MaxDiscount <= 0 {
+	if r.MaxDiscount != nil && (math.IsNaN(*r.MaxDiscount) || math.IsInf(*r.MaxDiscount, 0) || *r.MaxDiscount <= 0) {
 		*e = append(*e, "maxDiscount must be greater than 0")
+	}
+	if r.MinBookingAmount != nil && (math.IsNaN(*r.MinBookingAmount) || math.IsInf(*r.MinBookingAmount, 0) || *r.MinBookingAmount < 0) {
+		*e = append(*e, "minBookingAmount cannot be negative")
+	}
+	if r.UsageLimit != nil && *r.UsageLimit <= 0 {
+		*e = append(*e, "usageLimit must be greater than 0")
 	}
 	if r.FacilityID != nil && *r.FacilityID != "" && !httpx.ValidUUID(*r.FacilityID) {
 		*e = append(*e, "facilityId must be a valid id")
@@ -530,29 +563,20 @@ func validateBannerFile(fh *multipart.FileHeader, rawBanner *string) error {
 		defer f.Close()
 
 		head := make([]byte, 512)
-		n, _ := f.Read(head)
+		n, _ := io.ReadFull(f, head)
 		ct := http.DetectContentType(head[:n])
-		_, ok := bannerImageTypes[ct]
-		if !ok {
-			fileExt := strings.ToLower(filepath.Ext(fh.Filename))
-			switch fileExt {
-			case ".jpg", ".jpeg", ".png", ".webp", ".gif":
-				ok = true
-			}
-		}
-		if !ok {
+		if _, ok := bannerImageTypes[ct]; !ok {
 			return errors.New("banner image must be a JPEG, PNG, WebP or GIF image")
 		}
 	}
 
 	if rawBanner != nil && strings.TrimSpace(*rawBanner) != "" {
 		str := strings.TrimSpace(*rawBanner)
-		if strings.HasPrefix(str, "data:image/") {
+		if strings.HasPrefix(strings.ToLower(str), "data:") {
 			comma := strings.Index(str, ",")
 			if comma == -1 {
 				return errors.New("invalid base64 banner image data")
 			}
-			header := str[:comma]
 			data := str[comma+1:]
 			decoded, err := base64.StdEncoding.DecodeString(data)
 			if err != nil {
@@ -561,11 +585,17 @@ func validateBannerFile(fh *multipart.FileHeader, rawBanner *string) error {
 			if int64(len(decoded)) > maxBannerImageSize {
 				return errors.New("banner image must be 5 MB or smaller")
 			}
-			if !strings.Contains(header, "image/jpeg") && !strings.Contains(header, "image/jpg") &&
-				!strings.Contains(header, "image/png") && !strings.Contains(header, "image/webp") &&
-				!strings.Contains(header, "image/gif") {
+			sniffed := http.DetectContentType(decoded)
+			if _, ok := bannerImageTypes[sniffed]; !ok {
 				return errors.New("banner image must be a JPEG, PNG, WebP or GIF image")
 			}
+			return nil
+		}
+		var urlErrs validate.Errors
+		urlErrs.MaxLength("bannerImage", &str, 500)
+		urlErrs.URL("bannerImage", &str)
+		if len(urlErrs) > 0 {
+			return errors.New(urlErrs.Message())
 		}
 	}
 	return nil
@@ -574,7 +604,7 @@ func validateBannerFile(fh *multipart.FileHeader, rawBanner *string) error {
 // vendorOf returns the caller's vendor id, or nil for an admin (whose coupons
 // are platform-wide). A hall owner with no vendor record cannot create one.
 func (h *Handler) vendorOf(r *http.Request) (*string, bool, error) {
-	if middleware.HasRole(r.Context(), domain.RoleAdmin) {
+	if middleware.HasRole(r.Context(), domain.RoleAdmin) || middleware.HasRole(r.Context(), domain.RoleSuperAdmin) {
 		return nil, true, nil
 	}
 	if h.db == nil {
@@ -807,9 +837,26 @@ func (h *Handler) adminCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	active := req.IsActive == nil || *req.IsActive
+	bannerURL, err := h.processBannerImage(r.Context(), fh, req.bannerValue(), nil, nil)
+	if err != nil {
+		response.Error(w, http.StatusBadRequest, err.Error(), "VALIDATION_ERROR")
+		return
+	}
+
+	tx, err := h.db.Begin(r.Context())
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+
 	if active {
+		if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(hashtext('admin_active_coupon'))`); err != nil {
+			httpx.Fail(w, err)
+			return
+		}
 		var exists bool
-		err := h.db.QueryRow(r.Context(), `
+		err := tx.QueryRow(r.Context(), `
 			SELECT EXISTS (
 				SELECT 1 FROM coupons
 				 WHERE facility_type IS NOT NULL
@@ -829,16 +876,10 @@ func (h *Handler) adminCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	bannerURL, err := h.processBannerImage(r.Context(), fh, req.bannerValue(), nil, nil)
-	if err != nil {
-		response.Error(w, http.StatusBadRequest, err.Error(), "VALIDATION_ERROR")
-		return
-	}
-
 	userID, _ := middleware.UserID(r.Context())
 	code := strings.ToUpper(strings.TrimSpace(req.Code))
 	var id string
-	err = h.db.QueryRow(r.Context(), `
+	err = tx.QueryRow(r.Context(), `
 		INSERT INTO coupons (code, description, facility_type,
 		    discount_type, discount_value, max_discount, min_booking_amount,
 		    valid_from, valid_until, usage_limit, is_active, created_by, banner_image_url)
@@ -854,6 +895,10 @@ func (h *Handler) adminCreate(w http.ResponseWriter, r *http.Request) {
 				"That coupon code already exists", "COUPON_EXISTS")
 			return
 		}
+		httpx.Fail(w, err)
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
 		httpx.Fail(w, err)
 		return
 	}
@@ -998,6 +1043,15 @@ func (h *Handler) save(w http.ResponseWriter, r *http.Request, platform bool) {
 	if platform && req.FacilityID != nil {
 		e = append(e, "facilityId is not accepted here - this coupon applies to every marriage hall")
 	}
+	var updatedScope *string
+	if platform && req.AppliesTo != nil && strings.TrimSpace(*req.AppliesTo) != "" {
+		s, okScope := adminScope(*req.AppliesTo)
+		if !okScope {
+			e = append(e, "appliesTo must be HALL, HOTEL or ALL")
+		} else {
+			updatedScope = &s
+		}
+	}
 	if len(e) > 0 {
 		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
 		return
@@ -1011,10 +1065,46 @@ func (h *Handler) save(w http.ResponseWriter, r *http.Request, platform bool) {
 		response.Error(w, http.StatusForbidden, "Not your coupon", "NOT_COUPON_OWNER")
 		return
 	}
-	active := req.IsActive == nil || *req.IsActive
+
+	tx, err := h.db.Begin(r.Context())
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+
+	var (
+		curFacilityID *string
+		curVendorID   *string
+		curActive     bool
+	)
+	err = tx.QueryRow(r.Context(), `
+		SELECT facility_id::text, vendor_id::text, is_active
+		  FROM coupons
+		 WHERE id = $1 AND is_deleted = FALSE
+		   AND ($2::uuid IS NULL OR vendor_id = $2::uuid)
+		   AND (NOT $3 OR facility_type IS NOT NULL)
+		 FOR UPDATE`, id, vendorID, platform).Scan(&curFacilityID, &curVendorID, &curActive)
+	if errors.Is(err, pgx.ErrNoRows) {
+		response.Error(w, http.StatusNotFound, "Coupon not found", "COUPON_NOT_FOUND")
+		return
+	}
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+
+	active := curActive
+	if req.IsActive != nil {
+		active = *req.IsActive
+	}
 	if platform && active {
+		if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(hashtext('admin_active_coupon'))`); err != nil {
+			httpx.Fail(w, err)
+			return
+		}
 		var exists bool
-		err := h.db.QueryRow(r.Context(), `
+		err := tx.QueryRow(r.Context(), `
 			SELECT EXISTS (
 				SELECT 1 FROM coupons
 				 WHERE facility_type IS NOT NULL
@@ -1035,26 +1125,37 @@ func (h *Handler) save(w http.ResponseWriter, r *http.Request, platform bool) {
 		}
 	}
 
-	bannerURL, err := h.processBannerImage(r.Context(), fh, req.bannerValue(), req.FacilityID, vendorID)
+	// Ownership and authorization verified BEFORE touching storage.
+	bannerFacilityID := curFacilityID
+	if bannerFacilityID == nil {
+		bannerFacilityID = req.FacilityID
+	}
+	bannerURL, err := h.processBannerImage(r.Context(), fh, req.bannerValue(), bannerFacilityID, curVendorID)
 	if err != nil {
 		response.Error(w, http.StatusBadRequest, err.Error(), "VALIDATION_ERROR")
 		return
 	}
 
-	// Ownership is in the WHERE clause, so another vendor's coupon simply
-	// matches nothing and is reported as not found.
-	tag, err := h.db.Exec(r.Context(), `
-		UPDATE coupons SET code = $2, description = $3, discount_type = $4,
-		    discount_value = $5, max_discount = $6, min_booking_amount = $7,
-		    valid_from = $8, valid_until = $9, usage_limit = $10, is_active = $11,
+	tag, err := tx.Exec(r.Context(), `
+		UPDATE coupons SET code = $2,
+		    description = COALESCE($3, description),
+		    discount_type = $4,
+		    discount_value = $5,
+		    max_discount = COALESCE($6, max_discount),
+		    min_booking_amount = COALESCE($7, min_booking_amount),
+		    valid_from = COALESCE($8, valid_from),
+		    valid_until = COALESCE($9, valid_until),
+		    usage_limit = COALESCE($10, usage_limit),
+		    is_active = $11,
 		    banner_image_url = COALESCE($12, banner_image_url),
+		    facility_type = COALESCE($15, facility_type),
 		    updated_at = CURRENT_TIMESTAMP
 		 WHERE id = $1 AND is_deleted = FALSE
 		   AND ($13::uuid IS NULL OR vendor_id = $13::uuid)
 		   AND (NOT $14 OR facility_type IS NOT NULL)`,
 		id, strings.ToUpper(strings.TrimSpace(req.Code)), req.Description,
 		strings.ToUpper(req.DiscountType), req.DiscountValue, req.MaxDiscount,
-		req.MinBookingAmount, from, until, req.UsageLimit, active, bannerURL, vendorID, platform)
+		req.MinBookingAmount, from, until, req.UsageLimit, active, bannerURL, vendorID, platform, updatedScope)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -1067,6 +1168,10 @@ func (h *Handler) save(w http.ResponseWriter, r *http.Request, platform bool) {
 	}
 	if tag.RowsAffected() == 0 {
 		response.Error(w, http.StatusNotFound, "Coupon not found", "COUPON_NOT_FOUND")
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		httpx.Fail(w, err)
 		return
 	}
 	response.OK(w, "Coupon updated successfully", nil)
@@ -1144,18 +1249,21 @@ func (h *Handler) validateCode(w http.ResponseWriter, r *http.Request) {
 		targetFacilityID = strings.TrimSpace(*req.HallID)
 	}
 
-	codes := req.Codes
+	var codes []string
 	addCode := func(raw string) {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {
 			return
 		}
 		for _, c := range codes {
-			if strings.EqualFold(strings.TrimSpace(c), trimmed) {
+			if strings.EqualFold(c, trimmed) {
 				return
 			}
 		}
 		codes = append(codes, trimmed)
+	}
+	for _, c := range req.Codes {
+		addCode(c)
 	}
 	addCode(req.Code)
 	if req.AdminCouponCode != nil {
@@ -1221,6 +1329,10 @@ func (h *Handler) validateCode(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	finalAmount := math.Round((req.Amount-totalDiscount)*100) / 100
+	if finalAmount < 0 {
+		finalAmount = 0
+	}
 	response.OK(w, "Coupon applied", map[string]any{
 		"couponId":             primaryID,
 		"code":                 primaryCode,
@@ -1229,7 +1341,7 @@ func (h *Handler) validateCode(w http.ResponseWriter, r *http.Request) {
 		"vendorCouponId":       vendorCouponID,
 		"vendorCouponDiscount": vendorDiscount,
 		"discountAmount":       totalDiscount,
-		"finalAmount":          req.Amount - totalDiscount,
+		"finalAmount":          finalAmount,
 		"coupons":              couponsBreakdown,
 	})
 }

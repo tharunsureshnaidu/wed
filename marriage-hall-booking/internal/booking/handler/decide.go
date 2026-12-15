@@ -1,6 +1,9 @@
 package handler
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 
@@ -53,9 +56,28 @@ func parseDecisionType(typeVal, actionVal, statusVal string) (bool, bool) {
 	return false, false
 }
 
+func decodeOptionalJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	if r.Body == nil || r.ContentLength == 0 {
+		return true
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		response.Error(w, http.StatusBadRequest, "Malformed request body", "MALFORMED_JSON")
+		return false
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return true
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		response.Error(w, http.StatusBadRequest, "Malformed request body", "MALFORMED_JSON")
+		return false
+	}
+	return true
+}
+
 func (h *Handler) confirm(w http.ResponseWriter, r *http.Request) {
 	var req decideReq
-	if r.ContentLength > 0 && !httpx.Decode(w, r, &req) {
+	if !decodeOptionalJSON(w, r, &req) {
 		return
 	}
 	h.decide(w, r, true, req.Reason)
@@ -63,7 +85,7 @@ func (h *Handler) confirm(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) reject(w http.ResponseWriter, r *http.Request) {
 	var req decideReq
-	if r.ContentLength > 0 && !httpx.Decode(w, r, &req) {
+	if !decodeOptionalJSON(w, r, &req) {
 		return
 	}
 	reason := req.Reason
@@ -114,7 +136,7 @@ func (h *Handler) ownerBookings(w http.ResponseWriter, r *http.Request) {
 			httpx.Fail(w, err)
 			return
 		}
-		response.OK(w, "Bookings retrieved successfully", httpx.NewPaged([]repository.Booking{*b}, 1, 1, 1))
+		response.OK(w, "Bookings retrieved successfully", httpx.NewPaged([]repository.Booking{*b}, 0, 1, 1))
 		return
 	}
 

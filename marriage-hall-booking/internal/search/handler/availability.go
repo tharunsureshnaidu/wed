@@ -21,10 +21,16 @@ type stay struct {
 // not "no filter": a mistyped date silently searching every date reads as
 // "all of these are free".
 func parseStay(q url.Values, today time.Time) (stay, string) {
-	start, end := q.Get("date"), ""
-	for _, pair := range [][2]string{{"startDate", "endDate"}, {"checkIn", "checkOut"}} {
-		if start == "" && end == "" {
-			start, end = q.Get(pair[0]), q.Get(pair[1])
+	start := q.Get("date")
+	for _, key := range []string{"startDate", "checkIn"} {
+		if start == "" {
+			start = q.Get(key)
+		}
+	}
+	end := ""
+	for _, key := range []string{"endDate", "checkOut"} {
+		if end == "" {
+			end = q.Get(key)
 		}
 	}
 	slot := strings.ToUpper(strings.TrimSpace(q.Get("slot")))
@@ -71,14 +77,22 @@ func parseStay(q url.Values, today time.Time) (stay, string) {
 //     capacity, as booking materialises it. A hotel with no room types at all
 //     is shown: not stated is not "full".
 const availableSQL = `($13::date IS NULL OR CASE WHEN f.type = 'HOTEL' THEN (
-		  NOT EXISTS (SELECT 1 FROM room_types rt WHERE rt.facility_id = f.id AND rt.is_deleted IS NOT TRUE)
-		  OR (SELECT COALESCE(sum(free), 0) FROM (
-		        SELECT min(COALESCE(ra.total_rooms - ra.booked_rooms, rt.total_rooms)) AS free
+		  CASE WHEN EXISTS (SELECT 1 FROM room_types rt WHERE rt.facility_id = f.id AND rt.is_deleted IS NOT TRUE) THEN
+		    (SELECT COALESCE(sum(free), 0) FROM (
+		        SELECT GREATEST(min(COALESCE(ra.total_rooms - ra.booked_rooms, rt.total_rooms)), 0) AS free
 		          FROM room_types rt
 		          CROSS JOIN generate_series($13::date, GREATEST($14::date, $13::date + 1) - 1, interval '1 day') d(day)
 		          LEFT JOIN room_availability ra ON ra.room_type_id = rt.id AND ra.date = d.day::date
 		         WHERE rt.facility_id = f.id AND rt.is_deleted IS NOT TRUE
-		         GROUP BY rt.id) per_type) >= $16::int)
+		         GROUP BY rt.id) per_type) >= $16::int
+		  ELSE NOT EXISTS (
+		    SELECT 1 FROM generate_series($13::date, $14::date, interval '1 day') d(day)
+		     WHERE EXISTS (
+		       SELECT 1 FROM hall_availability ha
+		        WHERE ha.facility_id = f.id AND ha.date = d.day::date
+		          AND ha.status IN ('BOOKED', 'BLOCKED')
+		          AND (ha.slot_type = 'FULL_DAY' OR $15::text IN ('', 'FULL_DAY') OR ha.slot_type = $15::text)))
+		  END)
 		ELSE NOT EXISTS (
 		  SELECT 1 FROM generate_series($13::date, $14::date, interval '1 day') d(day)
 		   WHERE (SELECT CASE $15::text
@@ -88,5 +102,16 @@ const availableSQL = `($13::date IS NULL OR CASE WHEN f.type = 'HOTEL' THEN (
 		            ELSE bool_or(ha.slot_type IN ($15::text, 'FULL_DAY')) END
 		            FROM hall_availability ha
 		           WHERE ha.facility_id = f.id AND ha.date = d.day::date
-		             AND ha.status IN ('BOOKED', 'BLOCKED')))
+		             AND ha.status IN ('BOOKED', 'BLOCKED'))
+		      OR EXISTS (
+		        SELECT 1 FROM bookings b
+		         WHERE b.target_id = f.id AND b.is_deleted IS NOT TRUE
+		           AND b.status IN ('PENDING', 'CONFIRMED')
+		           AND b.check_in <= d.day::date AND b.check_out >= d.day::date
+		           AND b.slot_type = 'HOURLY'
+		           AND (
+		             $15::text IN ('', 'FULL_DAY')
+		             OR ($15::text = 'MORNING' AND b.start_time < '12:00'::time)
+		             OR ($15::text = 'EVENING' AND b.end_time > '12:00'::time)
+		           )))
 		END)`

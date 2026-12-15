@@ -510,3 +510,33 @@ func TestGoogleLoginHandler(t *testing.T) {
 		}
 	})
 }
+
+func TestAuthHandler_RejectsPasswordResetResendAndOver72BytePassword(t *testing.T) {
+	signer, err := jwt.NewSigner(testSecret, 15*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(nil, signer)
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	// 1. /otp/resend rejects PASSWORD_RESET
+	resendBody := []byte(`{"target":"user@example.com","otpType":"PASSWORD_RESET"}`)
+	recResend := httptest.NewRecorder()
+	mux.ServeHTTP(recResend, httptest.NewRequest(http.MethodPost, "/api/v1/auth/otp/resend", bytes.NewReader(resendBody)))
+	if recResend.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting PASSWORD_RESET on /otp/resend, got %d (%s)", recResend.Code, recResend.Body.String())
+	}
+
+	// 2. /register rejects >72-byte password cleanly with 400 (never 500 bcrypt error)
+	regBody, _ := json.Marshal(map[string]any{
+		"fullName": "Long Password Tester",
+		"email":    "longpw@example.com",
+		"password": strings.Repeat("a", 73),
+	})
+	recReg := httptest.NewRecorder()
+	mux.ServeHTTP(recReg, httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", bytes.NewReader(regBody)))
+	if recReg.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting 73-byte password, got %d (%s)", recReg.Code, recReg.Body.String())
+	}
+}

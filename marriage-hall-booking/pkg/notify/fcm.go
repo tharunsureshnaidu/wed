@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
@@ -35,7 +36,8 @@ type fcmSender struct {
 	// credentials file must not fail process startup, and a deployment with no
 	// FCM configured never touches it at all. oauth2 caches and refreshes the
 	// token internally, so this is created once and reused.
-	ts oauth2.TokenSource
+	mu    sync.Mutex
+	ts    oauth2.TokenSource
 }
 
 func (s *fcmSender) Live() bool { return s.projectID != "" && s.credsFile != "" }
@@ -99,10 +101,13 @@ func (s *fcmSender) Send(ctx context.Context, m Message) error {
 	return fmt.Errorf("fcm: %s: %s", resp.Status, truncate(body, 200))
 }
 
-func (s *fcmSender) accessToken(ctx context.Context) (string, error) {
-	if s.ts == nil {
+func (s *fcmSender) accessToken(_ context.Context) (string, error) {
+	s.mu.Lock()
+	ts := s.ts
+	if ts == nil {
 		raw, err := os.ReadFile(s.credsFile)
 		if err != nil {
+			s.mu.Unlock()
 			return "", err
 		}
 		// The FCM send scope is the only one this needs; a broader scope on a
@@ -110,11 +115,16 @@ func (s *fcmSender) accessToken(ctx context.Context) (string, error) {
 		cfg, err := google.JWTConfigFromJSON(raw,
 			"https://www.googleapis.com/auth/firebase.messaging")
 		if err != nil {
+			s.mu.Unlock()
 			return "", err
 		}
-		s.ts = cfg.TokenSource(ctx)
+		// Use a long-lived background context for token refreshes, never a short-lived request ctx.
+		ts = cfg.TokenSource(context.Background())
+		s.ts = ts
 	}
-	t, err := s.ts.Token()
+	s.mu.Unlock()
+
+	t, err := ts.Token()
 	if err != nil {
 		return "", err
 	}

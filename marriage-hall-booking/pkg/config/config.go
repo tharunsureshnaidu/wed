@@ -2,7 +2,7 @@ package config
 
 import (
 	"bufio"
-	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -52,15 +52,13 @@ func Load() Config {
 		// loopback socket and wrong across a VPC, and Validate() rejects
 		// disable against a remote host - but it could not be fixed without
 		// this knob.
-		DatabaseURL: fmt.Sprintf(
-			"postgres://%s:%s@%s:%s/%s?sslmode=%s",
-			env("DB_USERNAME", "postgres"),
-			env("DB_PASSWORD", "postgres"),
-			env("DB_HOST", "localhost"),
-			env("DB_PORT", "5432"),
-			env("DB_NAME", "venue"),
-			env("DB_SSLMODE", "disable"),
-		),
+		DatabaseURL: (&url.URL{
+			Scheme:   "postgres",
+			User:     url.UserPassword(env("DB_USERNAME", "postgres"), env("DB_PASSWORD", "postgres")),
+			Host:     env("DB_HOST", "localhost") + ":" + env("DB_PORT", "5432"),
+			Path:     "/" + env("DB_NAME", "venue"),
+			RawQuery: "sslmode=" + url.QueryEscape(env("DB_SSLMODE", "disable")),
+		}).String(),
 		RedisAddr: env("REDIS_ADDR", "localhost:6379"),
 		// KAFKA_BROKERS present but empty means "no Kafka", which env() cannot
 		// express - it treats empty as unset and returns the fallback. Checked
@@ -72,7 +70,7 @@ func Load() Config {
 		JWTExpiry:             ms(env("JWT_EXPIRATION_MS", "3600000")),            // 1 hour
 		JWTRefreshExpiry:      ms(env("JWT_REFRESH_EXPIRATION_MS", "2592000000")), // 30 days, sliding
 		ResetPasswordURL:      env("FRONTEND_RESET_PASSWORD_URL", "http://localhost:3000/reset-password"),
-		LogOtpCodes:           env("LOG_OTP_CODES", "true") == "true",
+		LogOtpCodes:           env("LOG_OTP_CODES", "false") == "true",
 		WebhookSecret:         env("PAYMENT_WEBHOOK_SECRET", ""),
 		PublicBaseURL:         env("PUBLIC_BASE_URL", ""),
 		PaymentReturnURL:      env("PAYMENT_RETURN_URL", ""),
@@ -148,12 +146,9 @@ func loadDotEnv(path string) {
 		if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
 			v = v[1 : len(v)-1]
 		}
-		// The override above is a workaround for stale exported DB_* vars, and
-		// it must not extend to the deployment's own identity. A container or
-		// systemd unit sets APP_ENV in the real environment; if a .env that
-		// shipped in the image overrode it, the service would believe it is in
-		// development and skip every production safety check.
-		if _, present := os.LookupEnv(k); present && envWins[k] {
+		// Protect real process/container environment variables from being
+		// overwritten by a baked-in .env file.
+		if _, present := os.LookupEnv(k); present {
 			continue
 		}
 		os.Setenv(k, v)

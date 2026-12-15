@@ -33,7 +33,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	vendor := func(fn http.HandlerFunc) http.Handler {
 		return middleware.Chain(fn,
 			middleware.RequireAuth(h.signer),
-			middleware.RequireRole(domain.RoleHallOwner, domain.RoleAdmin))
+			middleware.RequireRole(domain.RoleHallOwner, domain.RoleAdmin, domain.RoleSuperAdmin))
 	}
 	mux.Handle("GET /api/v1/vendors/me", vendor(h.get))
 	mux.Handle("PUT /api/v1/vendors/me", vendor(h.upsert))
@@ -186,11 +186,18 @@ func (h *Handler) upsert(w http.ResponseWriter, r *http.Request) {
 	// or an over-length name reaches the database and surfaces as a 500 rather
 	// than a 400 naming the field.
 	var e validate.Errors
+	if req.BusinessName != nil && strings.TrimSpace(*req.BusinessName) == "" {
+		e = append(e, "Business name cannot be blank")
+	}
 	e.MaxLength("Business name", req.BusinessName, 255)
 	e.MaxLength("Business address", req.BusinessAddress, 2000)
 	e.MaxLength("Business description", req.BusinessDescription, 2000)
+	e.MaxLength("Business type", req.BusinessType, 50)
+	e.MaxLength("Business type other", req.BusinessTypeOther, 100)
 	e.MaxLength("Business logo URL", req.BusinessLogoURL, 500)
+	e.URL("Business logo URL", req.BusinessLogoURL)
 	e.MaxLength("Cover image URL", req.CoverImageURL, 500)
+	e.URL("Cover image URL", req.CoverImageURL)
 	e.MaxLength("Business registration number", req.BusinessRegistrationNumber, 50)
 	e.MaxLength("Support contact", req.SupportContact, 255)
 	e.Phone("Business phone", req.BusinessPhone)
@@ -204,29 +211,30 @@ func (h *Handler) upsert(w http.ResponseWriter, r *http.Request) {
 
 	userID, _ := middleware.UserID(r.Context())
 
-	// business_name is NOT NULL, so the first save has to carry one; later saves
-	// may omit it. Java draws the same line between CreateVendorBusinessRequest
-	// (name required) and UpdateVendorProfileRequest (everything optional).
-	//
-	// The existing name is read into the INSERT's value slot rather than left
-	// nil: NOT NULL is checked on the proposed row before ON CONFLICT can
-	// redirect to the UPDATE, so a nil here fails with 23502 even though the
-	// update path would never have written it.
+	var existing *string
+	var isDeleted bool
+	checkErr := h.db.QueryRow(r.Context(),
+		`SELECT business_name, is_deleted FROM vendors WHERE user_id = $1`, userID).Scan(&existing, &isDeleted)
+	if checkErr == nil && isDeleted {
+		response.Error(w, http.StatusForbidden, "Vendor profile has been deleted", "VENDOR_DELETED")
+		return
+	}
+	if checkErr != nil && !errors.Is(checkErr, pgx.ErrNoRows) {
+		httpx.Fail(w, checkErr)
+		return
+	}
+
 	name := req.BusinessName
-	if name == nil || *name == "" {
-		var existing *string
-		err := h.db.QueryRow(r.Context(),
-			`SELECT business_name FROM vendors WHERE user_id = $1`, userID).Scan(&existing)
-		if errors.Is(err, pgx.ErrNoRows) || existing == nil {
+	if name == nil || strings.TrimSpace(*name) == "" {
+		if errors.Is(checkErr, pgx.ErrNoRows) || existing == nil {
 			response.Error(w, http.StatusBadRequest,
 				"Business name is required", "VALIDATION_ERROR")
 			return
 		}
-		if err != nil {
-			httpx.Fail(w, err)
-			return
-		}
 		name = existing
+	} else {
+		trimmed := strings.TrimSpace(*name)
+		name = &trimmed
 	}
 	if _, err := h.db.Exec(r.Context(),
 		`INSERT INTO vendors (user_id, business_name, business_address, business_description,
@@ -283,8 +291,10 @@ type kycReq struct {
 
 // Java validates these with @Pattern; same expressions.
 var (
-	gstRe = regexp.MustCompile(`^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$`)
-	panRe = regexp.MustCompile(`^[A-Z]{5}[0-9]{4}[A-Z]{1}$`)
+	gstRe  = regexp.MustCompile(`^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$`)
+	panRe  = regexp.MustCompile(`^[A-Z]{5}[0-9]{4}[A-Z]{1}$`)
+	ifscRe = regexp.MustCompile(`^[A-Z]{4}0[A-Z0-9]{6}$`)
+	acctRe = regexp.MustCompile(`^\d{9,18}$`)
 )
 
 func (h *Handler) updateKyc(w http.ResponseWriter, r *http.Request) {
@@ -292,11 +302,16 @@ func (h *Handler) updateKyc(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &req) {
 		return
 	}
+	req.DocumentURL = strings.TrimSpace(req.DocumentURL)
 	if req.DocumentURL == "" {
 		response.Error(w, http.StatusBadRequest, "documentUrl is required", "VALIDATION_ERROR")
 		return
 	}
 	var e validate.Errors
+	e.MaxLength("documentUrl", &req.DocumentURL, 500)
+	e.URL("documentUrl", &req.DocumentURL)
+	e.MaxLength("Business name", req.BusinessName, 255)
+	e.MaxLength("Business address", req.BusinessAddress, 2000)
 	if req.GstNumber != nil && !gstRe.MatchString(*req.GstNumber) {
 		e = append(e, "Invalid GST number")
 	}
@@ -359,10 +374,20 @@ func (h *Handler) updateBank(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &req) {
 		return
 	}
+	req.AccountNumber = strings.TrimSpace(req.AccountNumber)
+	req.IFSC = strings.ToUpper(strings.TrimSpace(req.IFSC))
+	req.HolderName = strings.TrimSpace(req.HolderName)
 	var e validate.Errors
 	e.Required("Account number", req.AccountNumber)
+	if req.AccountNumber != "" && !acctRe.MatchString(req.AccountNumber) {
+		e = append(e, "Account number must be 9 to 18 digits")
+	}
 	e.Required("IFSC", req.IFSC)
+	if req.IFSC != "" && !ifscRe.MatchString(req.IFSC) {
+		e = append(e, "Invalid IFSC code")
+	}
 	e.Required("Holder name", req.HolderName)
+	e.MaxLength("Holder name", &req.HolderName, 150)
 	if len(e) > 0 {
 		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
 		return
@@ -390,6 +415,13 @@ func (h *Handler) updateBank(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) properties(w http.ResponseWriter, r *http.Request) {
 	page, size := httpx.Page(r)
 	userID, _ := middleware.UserID(r.Context())
+	var total int64
+	if err := h.db.QueryRow(r.Context(),
+		`SELECT count(*) FROM facilities WHERE owner_id = $1 AND is_deleted = FALSE`, userID,
+	).Scan(&total); err != nil {
+		httpx.Fail(w, err)
+		return
+	}
 	rows, err := h.db.Query(r.Context(),
 		`SELECT id, name, type, status, COALESCE(city,'') FROM facilities
 		 WHERE owner_id = $1 AND is_deleted = FALSE
@@ -420,13 +452,11 @@ func (h *Handler) properties(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, err)
 		return
 	}
-	response.OK(w, "Properties retrieved successfully", httpx.NewPaged(out, page, size, int64(len(out))))
+	response.OK(w, "Properties retrieved successfully", httpx.NewPaged(out, page, size, total))
 }
 
 func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserID(r.Context())
-	// The first four are Java's VendorDashboardResponse; the rest are extra
-	// metrics this dashboard already returned.
 	var d struct {
 		TotalHalls    int64  `json:"totalHalls"`
 		TotalHotels   int64  `json:"totalHotels"`
@@ -444,17 +474,24 @@ func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
 		          WHERE owner_id = $1 AND type = 'MARRIAGE_HALL' AND is_deleted = FALSE),
 		       (SELECT count(*) FROM facilities
 		          WHERE owner_id = $1 AND type = 'HOTEL' AND is_deleted = FALSE),
-		       (SELECT COALESCE(kyc_status,'NONE') FROM vendors WHERE user_id = $1),
-		       (SELECT COALESCE(status,'PENDING') FROM vendors WHERE user_id = $1),
+		       COALESCE((SELECT kyc_status FROM vendors WHERE user_id = $1 AND is_deleted = FALSE LIMIT 1), 'NONE'),
+		       COALESCE((SELECT status FROM vendors WHERE user_id = $1 AND is_deleted = FALSE LIMIT 1), 'PENDING'),
 		       (SELECT count(*) FROM facilities WHERE owner_id = $1 AND is_deleted = FALSE),
 		       (SELECT count(*) FROM bookings b JOIN facilities f ON f.id = b.target_id
 		          WHERE f.owner_id = $1 AND b.is_deleted = FALSE),
 		       (SELECT count(*) FROM bookings b JOIN facilities f ON f.id = b.target_id
-		          WHERE f.owner_id = $1 AND b.status = 'CONFIRMED'),
-		       (SELECT COALESCE(sum(p.amount),0) FROM payments p
-		          JOIN bookings b ON b.id = p.booking_id
-		          JOIN facilities f ON f.id = b.target_id
-		          WHERE f.owner_id = $1 AND p.status = 'SUCCESS'),
+		          WHERE f.owner_id = $1 AND b.is_deleted = FALSE AND b.status = 'CONFIRMED'),
+		       GREATEST(
+		         (SELECT COALESCE(sum(p.amount),0) FROM payments p
+		            JOIN bookings b ON b.id = p.booking_id
+		            JOIN facilities f ON f.id = b.target_id
+		            WHERE f.owner_id = $1 AND b.is_deleted = FALSE AND p.status IN ('SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'))
+		         - (SELECT COALESCE(sum(rf.amount),0) FROM refunds rf
+		              JOIN payments p2 ON p2.id = rf.payment_id
+		              JOIN bookings b2 ON b2.id = p2.booking_id
+		              JOIN facilities f2 ON f2.id = b2.target_id
+		              WHERE f2.owner_id = $1 AND rf.status = 'SUCCESS'),
+		         0),
 		       (SELECT count(*) FROM quotes q JOIN facilities f ON f.id = q.facility_id
 		          WHERE f.owner_id = $1 AND q.status IN ('REQUESTED','COUNTERED'))`,
 		userID).Scan(&d.TotalHalls, &d.TotalHotels, &d.KycStatus, &d.AccountStatus,

@@ -61,7 +61,7 @@ func (s *Service) Decide(ctx context.Context, bookingID string, actorID int64, i
 	// and a cancelled one must never come back to life. A rejection gives its
 	// dates back inside SetStatus's transaction, so a failed release can no
 	// longer leave a REJECTED booking blocking the venue.
-	if err := s.repo.SetStatus(ctx, bookingID, to, reason, from...); err != nil {
+	if err := s.repo.SetStatus(ctx, b.ID, to, reason, from...); err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
 			return nil, apperr.Conflict("INVALID_STATE",
 				"Only a pending booking can be confirmed or rejected (this one is "+b.Status+")")
@@ -69,12 +69,16 @@ func (s *Service) Decide(ctx context.Context, bookingID string, actorID int64, i
 		return nil, err
 	}
 
-	b, err = s.repo.Get(ctx, bookingID)
+	prevPaid := b.PaidAmount
+	b, err = s.repo.Get(ctx, b.ID)
 	if err != nil {
 		return nil, err
 	}
 	_ = s.repo.EnrichUsers(ctx, []*repository.Booking{b})
 	_ = s.repo.EnrichVendors(ctx, []*repository.Booking{b})
+	if !confirm && prevPaid > 0 && s.OnRefundNeeded != nil {
+		s.OnRefundNeeded(context.WithoutCancel(ctx), b, reason)
+	}
 	if s.OnBookingDecided != nil {
 		s.OnBookingDecided(ctx, b, confirm, reason, actorID)
 	}

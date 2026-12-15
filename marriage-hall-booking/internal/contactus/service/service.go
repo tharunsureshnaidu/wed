@@ -50,6 +50,8 @@ func (s *service) Create(ctx context.Context, req dto.CreateContactRequest) (*dt
 	email := strings.TrimSpace(req.Email)
 	if email == "" {
 		errs.Required("Email", "")
+	} else if len([]rune(email)) > 255 {
+		errs = append(errs, "Email must be at most 255 characters")
 	} else if _, err := mail.ParseAddress(email); err != nil {
 		errs = append(errs, "Invalid email format")
 	}
@@ -178,10 +180,25 @@ func (s *service) Update(ctx context.Context, id string, req dto.UpdateContactRe
 		targetAdminResponse = &trimmed
 	}
 
-	updated, err := s.repo.Update(ctx, id, targetStatus, targetAdminResponse)
+	type casUpdater interface {
+		UpdateIfStatus(ctx context.Context, id string, expectedStatus, status domain.Status, adminResponse *string) (*domain.ContactUs, error)
+	}
+	var updated *domain.ContactUs
+	if req.Status != nil {
+		if cas, ok := s.repo.(casUpdater); ok {
+			updated, err = cas.UpdateIfStatus(ctx, id, existing.Status, targetStatus, targetAdminResponse)
+		} else {
+			updated, err = s.repo.Update(ctx, id, targetStatus, targetAdminResponse)
+		}
+	} else {
+		updated, err = s.repo.Update(ctx, id, targetStatus, targetAdminResponse)
+	}
 	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
 			return nil, apperr.New(http.StatusNotFound, "NOT_FOUND", "Contact request not found")
+		}
+		if errors.Is(err, repository.ErrStatusConflict) {
+			return nil, apperr.Conflict("STATUS_CONFLICT", "Contact request status changed concurrently; please refresh and retry")
 		}
 		return nil, apperr.Internal("DB_ERROR", "Failed to update contact request")
 	}

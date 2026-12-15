@@ -103,9 +103,12 @@ func (h *Handler) submit(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if v := strings.TrimSpace(r.FormValue("rating")); v != "" {
-			if n, err := strconv.Atoi(v); err == nil {
-				req.Rating = &n
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				response.Error(w, http.StatusBadRequest, "Rating must be a whole number", "VALIDATION_ERROR")
+				return
 			}
+			req.Rating = &n
 		}
 
 		feedbackText := strings.TrimSpace(r.FormValue("feedback"))
@@ -137,8 +140,19 @@ func (h *Handler) submit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Validate payload & duplicate-submission eligibility BEFORE uploading any file
+	// so invalid/409 requests never leave orphaned attachments in storage.
+	if err := h.svc.ValidateSubmit(r.Context(), userID, req); err != nil {
+		fail(w, err)
+		return
+	}
+
 	var attachmentURL *string
-	if attachment != nil && h.store != nil {
+	if attachment != nil {
+		if h.store == nil {
+			response.Error(w, http.StatusServiceUnavailable, "File storage is unavailable", "STORAGE_UNAVAILABLE")
+			return
+		}
 		url, err := h.saveAttachment(r.Context(), attachment)
 		if err != nil {
 			response.Error(w, http.StatusBadRequest, err.Error(), "VALIDATION_ERROR")
@@ -149,6 +163,9 @@ func (h *Handler) submit(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.svc.Submit(r.Context(), userID, req, attachmentURL)
 	if err != nil {
+		if attachmentURL != nil && h.store != nil {
+			_ = h.store.Delete(r.Context(), *attachmentURL)
+		}
 		fail(w, err)
 		return
 	}

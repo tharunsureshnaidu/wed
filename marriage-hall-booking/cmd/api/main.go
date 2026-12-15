@@ -192,12 +192,14 @@ func main() {
 
 	bookingSvc := bookingservice.New(bookings, db)
 	bookingSvc.OnBookingCreated = func(ctx context.Context, b *bookingrepo.Booking) {
+		ctx = context.WithoutCancel(ctx)
 		publisher.Publish(ctx, events.TopicBookingCreated, b.ID, map[string]any{
 			"bookingId": b.ID, "userId": b.UserID, "targetId": b.TargetID,
 			"totalAmount": b.TotalAmount,
 		})
 	}
 	bookingSvc.OnBookingCancelled = func(ctx context.Context, b *bookingrepo.Booking, actorID int64) {
+		ctx = context.WithoutCancel(ctx)
 		publisher.Publish(ctx, events.TopicBookingCancelled, b.ID, map[string]any{
 			"bookingId": b.ID, "userId": b.UserID,
 		})
@@ -215,18 +217,24 @@ func main() {
 			Extra: map[string]any{"userId": b.UserID},
 		})
 	}
-	paymentSvc := paymentservice.New(db, bookings, cfg.WebhookSecret)
+	resolvedWebhookSecret := strings.TrimSpace(cfg.CashfreeWebhookSecret)
+	if resolvedWebhookSecret == "" {
+		resolvedWebhookSecret = strings.TrimSpace(cfg.WebhookSecret)
+	}
+	paymentSvc := paymentservice.New(db, bookings, resolvedWebhookSecret)
 	if cfg.CashfreeClientID != "" && cfg.CashfreeClientSecret != "" {
 		cfClient := paymentservice.NewCashfreeClient(
 			cfg.CashfreeEnv,
 			cfg.CashfreeClientID,
 			cfg.CashfreeClientSecret,
-			cfg.CashfreeWebhookSecret,
+			resolvedWebhookSecret,
 			cfg.CashfreeBaseURL,
 			cfg.PublicBaseURL,
 		)
 		cfClient.SetPaymentReturnURL(cfg.PaymentReturnURL)
 		paymentSvc.SetCashfreeClient(cfClient)
+	} else {
+		paymentSvc.SetAllowMock(cfg.AllowMockPayment)
 	}
 	if config.IsProduction() {
 		if err := paymentSvc.EnforceProduction(); err != nil {
@@ -241,6 +249,12 @@ func main() {
 	paymentSvc.OnFailed = func(ctx context.Context, bookingID, paymentID, reason string) {
 		publisher.Publish(ctx, events.TopicPaymentFailed, bookingID,
 			map[string]any{"bookingId": bookingID, "paymentId": paymentID, "reason": reason})
+	}
+	bookingSvc.OnRefundNeeded = func(ctx context.Context, b *bookingrepo.Booking, reason string) {
+		full := b.Status == "REJECTED"
+		if err := paymentSvc.RefundBooking(ctx, b.ID, b.TargetID, b.TotalAmount, b.PaidAmount, b.CheckIn, reason, full); err != nil {
+			logger.Error("booking: refund initiation failed", "bookingId", b.ID, logger.Err(err))
+		}
 	}
 
 	mux := http.NewServeMux()
@@ -289,6 +303,7 @@ func main() {
 	// retry-until-acknowledged, and a topic would have to be added to both
 	// events.Topics and consumer.Topics to avoid being published and dropped.
 	bookingSvc.OnBookingDecided = func(ctx context.Context, b *bookingrepo.Booking, confirmed bool, reason string, actorID int64) {
+		ctx = context.WithoutCancel(ctx)
 		// Deciding is the owner's answer, so stop chasing them (and ops) about
 		// the request; otherwise the retries ran to max attempts regardless.
 		if _, err := notifier.AckDecided(ctx, b.ID); err != nil {
@@ -365,6 +380,7 @@ func main() {
 	// when a customer submits a new message.
 	helpCenter := helphandler.New(db, signer)
 	helpCenter.OnMessageCreated = func(ctx context.Context, msg *helpdomain.HelpCenterMessage) {
+		ctx = context.WithoutCancel(ctx)
 		email := "N/A"
 		if msg.UserEmail != nil && *msg.UserEmail != "" {
 			email = *msg.UserEmail
@@ -430,10 +446,9 @@ func main() {
 		Addr:              ":" + cfg.ServerPort,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
-		// Bounds a slow-trickle body; generous because a video upload is
-		// legitimately large.
+		// Bounds a slow-trickle body; WriteTimeout stays >= ReadTimeout so large uploads/responses finish cleanly.
 		ReadTimeout:  60 * time.Second,
-		WriteTimeout: 30 * time.Second,
+		WriteTimeout: 90 * time.Second,
 		IdleTimeout:  120 * time.Second,
 	}
 

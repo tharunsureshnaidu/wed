@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/help/domain"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/help/dto"
@@ -38,22 +39,22 @@ func (s *service) SetOnMessageCreated(fn func(ctx context.Context, msg *domain.H
 
 func (s *service) Submit(ctx context.Context, userID int64, req dto.CreateHelpMessageRequest) (*dto.HelpMessageResponse, error) {
 	if userID <= 0 {
-		return nil, apperr.New(http.StatusUnauthorized, "Authentication required", "UNAUTHORIZED")
+		return nil, apperr.New(http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required")
 	}
 
 	content := strings.TrimSpace(req.Message)
 	if content == "" {
-		return nil, apperr.New(http.StatusBadRequest, "Message is required", "VALIDATION_ERROR")
+		return nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "Message is required")
 	}
 
 	if len([]rune(content)) > 2000 {
-		return nil, apperr.New(http.StatusBadRequest, "Message must be 2000 characters or fewer", "VALIDATION_ERROR")
+		return nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "Message must be 2000 characters or fewer")
 	}
 
 	user, err := s.repo.GetUserProfile(ctx, userID)
 	if err != nil {
 		if errors.Is(err, repository.ErrUserNotFound) {
-			return nil, apperr.New(http.StatusNotFound, "User not found", "NOT_FOUND")
+			return nil, apperr.New(http.StatusNotFound, "NOT_FOUND", "User not found")
 		}
 		return nil, err
 	}
@@ -62,6 +63,7 @@ func (s *service) Submit(ctx context.Context, userID int64, req dto.CreateHelpMe
 	if name == "" {
 		name = "User"
 	}
+	name = clampRunes(name, 100)
 
 	entity := &domain.HelpCenterMessage{
 		UserID:    &user.ID,
@@ -95,23 +97,30 @@ func (s *service) Submit(ctx context.Context, userID int64, req dto.CreateHelpMe
 
 func (s *service) GetByID(ctx context.Context, id string) (*dto.HelpMessageResponse, error) {
 	if !httpx.ValidUUID(id) {
-		return nil, apperr.New(http.StatusBadRequest, "Invalid message id", "VALIDATION_ERROR")
+		return nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "Invalid message id")
 	}
 
 	item, err := s.repo.GetByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
-			return nil, apperr.New(http.StatusNotFound, "Help message not found", "NOT_FOUND")
+			return nil, apperr.New(http.StatusNotFound, "NOT_FOUND", "Help message not found")
 		}
 		return nil, err
 	}
 
-	// When Super Admin views a NEW message, mark it as READ.
+	// When Super Admin views a NEW message, mark it as READ and reload so updatedAt stays accurate.
 	if item.Status == domain.StatusNew {
+		prevUpdated := item.UpdatedAt
 		if err := s.repo.MarkAsRead(ctx, id); err != nil {
 			logger.Error("help: mark as read failed", "id", id, logger.Err(err))
 		} else {
+			if refreshed, rerr := s.repo.GetByID(ctx, id); rerr == nil && refreshed != nil {
+				item = refreshed
+			}
 			item.Status = domain.StatusRead
+			if item.UpdatedAt.Equal(prevUpdated) {
+				item.UpdatedAt = time.Now()
+			}
 		}
 	}
 
@@ -122,13 +131,13 @@ func (s *service) ListAll(ctx context.Context, filter dto.HelpMessageFilter) (*h
 	if filter.Status != nil && strings.TrimSpace(*filter.Status) != "" {
 		upper := strings.ToUpper(strings.TrimSpace(*filter.Status))
 		if !domain.HelpCenterStatus(upper).Valid() {
-			return nil, apperr.New(http.StatusBadRequest, "Status filter must be NEW or READ", "VALIDATION_ERROR")
+			return nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "Status filter must be NEW or READ")
 		}
 		filter.Status = &upper
 	}
 
 	if filter.FromDate != nil && filter.ToDate != nil && filter.FromDate.After(*filter.ToDate) {
-		return nil, apperr.New(http.StatusBadRequest, "from_date cannot be after to_date", "VALIDATION_ERROR")
+		return nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "from_date cannot be after to_date")
 	}
 
 	items, total, err := s.repo.List(ctx, filter)
@@ -147,18 +156,26 @@ func (s *service) ListAll(ctx context.Context, filter dto.HelpMessageFilter) (*h
 
 func (s *service) Delete(ctx context.Context, id string) error {
 	if !httpx.ValidUUID(id) {
-		return apperr.New(http.StatusBadRequest, "Invalid message id", "VALIDATION_ERROR")
+		return apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "Invalid message id")
 	}
 
 	err := s.repo.Delete(ctx, id)
 	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
-			return apperr.New(http.StatusNotFound, "Help message not found", "NOT_FOUND")
+			return apperr.New(http.StatusNotFound, "NOT_FOUND", "Help message not found")
 		}
 		return err
 	}
 
 	return nil
+}
+
+func clampRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
 }
 
 func toDTO(item *domain.HelpCenterMessage) *dto.HelpMessageResponse {

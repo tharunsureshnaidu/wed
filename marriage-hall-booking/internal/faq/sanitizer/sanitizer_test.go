@@ -89,6 +89,12 @@ func TestSanitizeHTML_NeutralizesXSS(t *testing.T) {
 			mustContain: []string{"Text", "<div", "</div>"},
 			mustNotHave: []string{"expression", "alert(1)"},
 		},
+		{
+			name:        "strip slashless img onerror, svg onload, entity-encoded javascript, and svg data URI",
+			input:       `<img/src=x/onerror=alert(1)><svg/onload=alert(2)><a href="&#106;avascript:alert(3)">x</a><img src="data:image/svg+xml;base64,PHN2Zy8+">`,
+			mustContain: []string{`href="#"`, ">x</a>"},
+			mustNotHave: []string{"onerror", "alert(1)", "<svg", "onload", "alert(2)", "javascript:", "alert(3)", "image/svg+xml"},
+		},
 	}
 
 	for _, tc := range tests {

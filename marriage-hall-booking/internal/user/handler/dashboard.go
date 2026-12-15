@@ -53,11 +53,11 @@ func optFloat(r *http.Request, key string) *float64 {
 	}
 	switch key {
 	case "lat":
-		if v < -90 || v > 90 {
+		if !(v >= -90 && v <= 90) {
 			return nil
 		}
 	case "lng":
-		if v < -180 || v > 180 {
+		if !(v >= -180 && v <= 180) {
 			return nil
 		}
 	}

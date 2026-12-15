@@ -504,3 +504,31 @@ func TestDelete_NotFound(t *testing.T) {
 		t.Errorf("expected NOT_FOUND apperr, got %v", err)
 	}
 }
+
+type mockCASRepo struct {
+	mockRepository
+	casErr error
+}
+
+func (m *mockCASRepo) UpdateIfStatus(_ context.Context, _ string, _, _ domain.Status, _ *string) (*domain.ContactUs, error) {
+	return nil, m.casErr
+}
+
+func TestContactUsLongEmailAndConcurrentStatusConflict(t *testing.T) {
+	svc := service.New(&mockRepository{})
+	longEmail := strings.Repeat("a", 250) + "@b.com"
+	_, err := svc.Create(context.Background(), dto.CreateContactRequest{
+		Name: "Alice", Email: longEmail, Subject: "Help", Message: "Hi",
+	})
+	var ae *apperr.Error
+	if !errors.As(err, &ae) || ae.Status != 400 {
+		t.Fatalf("expected 400 validation error for >255 email, got %#v", err)
+	}
+
+	casSvc := service.New(&mockCASRepo{casErr: repository.ErrStatusConflict})
+	next := "RESOLVED"
+	_, err = casSvc.Update(context.Background(), "550e8400-e29b-41d4-a716-446655440000", dto.UpdateContactRequest{Status: &next})
+	if !errors.As(err, &ae) || ae.Status != 409 || ae.Code != "STATUS_CONFLICT" {
+		t.Fatalf("expected 409 STATUS_CONFLICT on concurrent status change, got %#v", err)
+	}
+}

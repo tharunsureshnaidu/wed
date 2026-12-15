@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/auth/domain"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/payment/service"
@@ -29,8 +30,34 @@ type policyRequest struct {
 	CancellationPenaltyPercent float64 `json:"cancellationPenaltyPercent"`
 }
 
+func (r policyRequest) toServicePolicy() service.Policy {
+	return service.Policy{
+		AdvancePercent:             r.AdvancePercent,
+		MinAdvanceAmount:           r.MinAdvanceAmount,
+		MaxAdvanceAmount:           r.MaxAdvanceAmount,
+		BalanceDueHoursBeforeEvent: r.BalanceDueHoursBeforeEvent,
+		CancellationWindowHours:    r.CancellationWindowHours,
+		CancellationPenaltyPercent: r.CancellationPenaltyPercent,
+	}
+}
+
 func (h *Handler) getPolicy(w http.ResponseWriter, r *http.Request) {
-	policy, err := h.svc.LoadPolicyForBooking(r.Context(), r.URL.Query().Get("bookingId"))
+	bookingID := strings.TrimSpace(r.URL.Query().Get("bookingId"))
+	if bookingID != "" {
+		if !httpx.ValidUUID(bookingID) {
+			response.Error(w, http.StatusBadRequest, "Invalid booking id", "VALIDATION_ERROR")
+			return
+		}
+		userID, _ := middleware.UserID(r.Context())
+		policy, err := h.svc.LoadPolicyForBookingForUser(r.Context(), bookingID, userID, isAdminOrSuper(r))
+		if err != nil {
+			httpx.Fail(w, err)
+			return
+		}
+		response.OK(w, "Payment policy retrieved", policy)
+		return
+	}
+	policy, err := h.svc.LoadPolicyForBooking(r.Context(), "")
 	if err != nil {
 		httpx.Fail(w, err)
 		return
@@ -57,14 +84,12 @@ func (h *Handler) upsertPolicy(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &req) {
 		return
 	}
-	policy := service.Policy{
-		AdvancePercent:             req.AdvancePercent,
-		MinAdvanceAmount:           req.MinAdvanceAmount,
-		MaxAdvanceAmount:           req.MaxAdvanceAmount,
-		BalanceDueHoursBeforeEvent: req.BalanceDueHoursBeforeEvent,
-		CancellationWindowHours:    req.CancellationWindowHours,
-		CancellationPenaltyPercent: req.CancellationPenaltyPercent,
-	}.Normalize()
+	rawPolicy := req.toServicePolicy()
+	if err := rawPolicy.Validate(); err != nil {
+		response.Error(w, http.StatusBadRequest, err.Error(), "INVALID_POLICY")
+		return
+	}
+	policy := rawPolicy.Normalize()
 	stored, err := h.svc.UpsertPolicy(r.Context(), "MARKETPLACE", "", policy)
 	if err != nil {
 		httpx.Fail(w, err)
@@ -95,14 +120,12 @@ func (h *Handler) upsertFacilityPolicy(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &req) {
 		return
 	}
-	policy := service.Policy{
-		AdvancePercent:             req.AdvancePercent,
-		MinAdvanceAmount:           req.MinAdvanceAmount,
-		MaxAdvanceAmount:           req.MaxAdvanceAmount,
-		BalanceDueHoursBeforeEvent: req.BalanceDueHoursBeforeEvent,
-		CancellationWindowHours:    req.CancellationWindowHours,
-		CancellationPenaltyPercent: req.CancellationPenaltyPercent,
-	}.Normalize()
+	rawPolicy := req.toServicePolicy()
+	if err := rawPolicy.Validate(); err != nil {
+		response.Error(w, http.StatusBadRequest, err.Error(), "INVALID_POLICY")
+		return
+	}
+	policy := rawPolicy.Normalize()
 	stored, err := h.svc.UpsertPolicy(r.Context(), "VENUE", facilityID, policy)
 	if err != nil {
 		httpx.Fail(w, err)

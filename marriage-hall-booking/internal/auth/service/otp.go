@@ -125,39 +125,32 @@ func (s *OtpService) GenerateResetToken(ctx context.Context, userID *int64, targ
 }
 
 func (s *OtpService) store(ctx context.Context, userID *int64, target string, t domain.OtpType, ip, raw string) (string, error) {
-	last, err := s.repo.LatestOtp(ctx, target, t)
-	if err != nil && !errors.Is(err, repository.ErrNotFound) {
-		return "", err
-	}
-	if last != nil && time.Since(last.CreatedAt) < otpCooldown {
-		return "", apperr.TooMany("OTP_COOLDOWN_ACTIVE", "Please wait before requesting a new OTP.")
-	}
-
-	count, err := s.repo.CountOtpSince(ctx, target, t, time.Now().Add(-time.Hour))
-	if err != nil {
-		return "", err
-	}
-	if count >= otpMaxResendsHour {
-		return "", apperr.TooMany("OTP_RESEND_LIMIT_EXCEEDED", "Maximum OTP requests exceeded for this hour.")
-	}
-
-	if err := s.repo.CreateOtp(ctx, &domain.Otp{
+	norm := strings.ToLower(strings.TrimSpace(target))
+	otpRow := &domain.Otp{
 		UserID:    userID,
 		OtpCode:   hashCode(raw),
 		OtpType:   t,
-		Target:    target,
+		Target:    norm,
 		ExpiresAt: time.Now().Add(otpExpiry),
-	}, ip); err != nil {
+	}
+	err := s.repo.StoreOtpAtomic(ctx, otpRow, ip, otpCooldown, otpMaxResendsHour)
+	if errors.Is(err, repository.ErrOtpCooldown) {
+		return "", apperr.TooMany("OTP_COOLDOWN_ACTIVE", "Please wait before requesting a new OTP.")
+	}
+	if errors.Is(err, repository.ErrOtpRateLimit) {
+		return "", apperr.TooMany("OTP_RESEND_LIMIT_EXCEEDED", "Maximum OTP requests exceeded for this hour.")
+	}
+	if err != nil {
 		return "", err
 	}
 
 	if s.LogCodes {
-		logger.Warn("OTP logged (LOG_OTP_CODES=true)", "type", string(t), "target", target, "code", raw)
+		logger.Warn("OTP logged (LOG_OTP_CODES=true)", "type", string(t), "target", norm, "code", raw)
 	}
 	// A reset token travels inside a link, which ForgotPassword builds and
 	// sends itself.
 	if t != domain.OtpPasswordReset {
-		s.deliver(ctx, target, "Your verification code",
+		s.deliver(ctx, norm, "Your verification code",
 			fmt.Sprintf("Your verification code is %s. It expires in %d minutes. Do not share it with anyone.",
 				raw, int(otpExpiry.Minutes())))
 	}
@@ -167,6 +160,7 @@ func (s *OtpService) store(ctx context.Context, userID *int64, target string, t 
 // Verify consumes the newest OTP for target/type. Every failure path still
 // increments attempt_count, so a wrong guess always costs an attempt.
 func (s *OtpService) Verify(ctx context.Context, target string, t domain.OtpType, raw string) error {
+	target = strings.ToLower(strings.TrimSpace(target))
 	otp, err := s.repo.LatestOtp(ctx, target, t)
 	if errors.Is(err, repository.ErrNotFound) {
 		return apperr.BadRequest("OTP_NOT_FOUND", "No OTP found.")

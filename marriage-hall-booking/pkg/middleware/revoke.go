@@ -109,3 +109,9 @@ func RevokeAccessTokens(ctx context.Context, userID int64) {
 		_ = revoker.RevokeAll(ctx, userID)
 	}
 }
+
+// IsTokenRevoked checks whether the global revoker has cut off tokens issued
+// at or before iatMs for userID (used by optional-auth callers like search).
+func IsTokenRevoked(ctx context.Context, userID, iatMs int64) bool {
+	return revoker.Revoked(ctx, userID, iatMs)
+}

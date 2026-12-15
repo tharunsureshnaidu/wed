@@ -692,6 +692,7 @@ func (r *Repo) PopulateDiscounts(ctx context.Context, facilities []*Facility) er
 			if discPrice == nil || (facPrice != nil && *facPrice >= *discPrice) {
 				discPrice = facPrice
 				discPct = &facPct
+				couponCode = nil
 			} else if discPct == nil || facPct > *discPct {
 				discPct = &facPct
 			}
@@ -730,6 +731,7 @@ type CreateInput struct {
 	MinBookingSize   *int
 
 	HourlyBookingEnabled bool
+	HourlyBookingSet     bool
 	HourlyPackages       []HourlyPackageInput
 }
 
@@ -886,6 +888,11 @@ func (r *Repo) Update(ctx context.Context, id string, in CreateInput) error {
 				 VALUES ($1, $2, $3)`, id, pkg.Hours, pkg.Price); err != nil {
 				return err
 			}
+		}
+	} else if in.HourlyBookingSet {
+		if _, err := r.db.Exec(ctx,
+			`UPDATE facilities SET hourly_booking_enabled = FALSE WHERE id = $1`, id); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -1056,7 +1063,8 @@ func (r *Repo) amenitiesOf(ctx context.Context, id string) ([]Amenity, error) {
 func (r *Repo) imagesOf(ctx context.Context, id string) ([]Image, error) {
 	rows, err := r.db.Query(ctx,
 		`SELECT id, url, is_cover, sort_order FROM facility_images
-		 WHERE facility_id = $1 ORDER BY sort_order, created_at`, id)
+		 WHERE facility_id = $1 AND COALESCE(status, 'READY') <> 'FAILED'
+		 ORDER BY sort_order, created_at`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -1731,7 +1739,7 @@ func (r *Repo) AllImagesOfMany(ctx context.Context, ids []string) (map[string][]
 	rows, err := r.db.Query(ctx, `
 		SELECT facility_id::text, id::text, url, is_cover, sort_order
 		  FROM facility_images
-		 WHERE facility_id = ANY($1::uuid[])
+		 WHERE facility_id = ANY($1::uuid[]) AND COALESCE(status, 'READY') <> 'FAILED'
 		 ORDER BY facility_id, is_cover DESC, sort_order ASC`, ids)
 	if err != nil {
 		return nil, err

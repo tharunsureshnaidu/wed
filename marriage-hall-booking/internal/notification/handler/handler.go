@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/auth/domain"
@@ -31,11 +32,13 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	auth := middleware.RequireAuth(h.signer)
 	mux.Handle("POST /api/v1/bookings/{id}/acknowledge", auth(http.HandlerFunc(h.acknowledge)))
 
-	// Deliberately unauthenticated and GET: this is the link inside an SMS or
-	// WhatsApp message, opened by a phone browser with no session. The random
-	// token in the path is the credential.
-	mux.HandleFunc("GET /ack/{token}", h.ackByToken)
-	mux.HandleFunc("GET /decline/{token}", h.declineByToken)
+	// Public one-tap message links render a confirmation form on GET so chat
+	// link-prefetchers (WhatsApp/Gmail) never mutate booking state; submission
+	// performs POST to redeem the random token.
+	mux.HandleFunc("GET /ack/{token}", h.ackConfirmPage)
+	mux.HandleFunc("POST /ack/{token}", h.ackByToken)
+	mux.HandleFunc("GET /decline/{token}", h.declineConfirmPage)
+	mux.HandleFunc("POST /decline/{token}", h.declineByToken)
 
 	// Device tokens for push. Authenticated: a token is bound to the user who
 	// registered it, so one account cannot be pushed to by another's install.
@@ -162,6 +165,55 @@ func (h *Handler) ackByToken(w http.ResponseWriter, r *http.Request) {
 		"You will not receive any more reminders for this booking.")
 }
 
+func (h *Handler) ackConfirmPage(w http.ResponseWriter, r *http.Request) {
+	token := r.PathValue("token")
+	if token == "" || len(token) > 64 {
+		ackPage(w, http.StatusBadRequest, "Link is no longer valid",
+			"It may have already been used, or it has expired.")
+		return
+	}
+	confirmActionPage(w, "Confirm Booking",
+		"Click the button below to confirm this booking and stop reminder notifications.",
+		"/ack/"+url.PathEscape(token), "Confirm Booking")
+}
+
+func (h *Handler) declineConfirmPage(w http.ResponseWriter, r *http.Request) {
+	token := r.PathValue("token")
+	if token == "" || len(token) > 64 {
+		ackPage(w, http.StatusBadRequest, "Link is no longer valid",
+			"It may have already been used, or it has expired.")
+		return
+	}
+	confirmActionPage(w, "Decline Booking",
+		"Click the button below to decline this booking. Our team will notify the customer.",
+		"/decline/"+url.PathEscape(token), "Decline Booking")
+}
+
+func confirmActionPage(w http.ResponseWriter, title, detail, action, buttonLabel string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprintf(w, `<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>%s</title>
+<style>
+ body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+      display:flex;align-items:center;justify-content:center;min-height:100vh;
+      margin:0;padding:24px;background:#f6f7f9;color:#1a1a1a}
+ main{max-width:28rem;text-align:center;background:#fff;padding:2rem;
+      border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,.1)}
+ h1{font-size:1.25rem;margin:0 0 .5rem}
+ p{margin:0 0 1.25rem;color:#555;line-height:1.5}
+ button{background:#111827;color:#fff;border:0;border-radius:8px;padding:.75rem 1.5rem;
+        font-size:1rem;font-weight:600;cursor:pointer}
+</style></head>
+<body><main><h1>%s</h1><p>%s</p><form method="POST" action="%s"><button type="submit">%s</button></form></main></body></html>`,
+		html.EscapeString(title), html.EscapeString(title), html.EscapeString(detail),
+		html.EscapeString(action), html.EscapeString(buttonLabel))
+}
+
 // ackPage renders a minimal self-contained page. No template file and no CSS
 // framework: this is two lines of text on a phone, and an asset it had to
 // fetch would be one more thing to serve and cache-bust.
@@ -206,7 +258,7 @@ func (h *Handler) acknowledge(w http.ResponseWriter, r *http.Request) {
 		n   int64
 		err error
 	)
-	if middleware.HasRole(r.Context(), domain.RoleAdmin) {
+	if middleware.HasRole(r.Context(), domain.RoleAdmin) || middleware.HasRole(r.Context(), domain.RoleSuperAdmin) {
 		n, err = h.svc.AckAdmin(r.Context(), id)
 	} else {
 		ownerID, _ := middleware.UserID(r.Context())
