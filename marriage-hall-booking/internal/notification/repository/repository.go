@@ -185,7 +185,7 @@ func (r *Repo) AckByToken(ctx context.Context, token string) (bookingID, role st
 // The claim bumps attempts and pushes next_attempt_at forward inside the same
 // transaction, so a crash mid-send costs one retry interval, never a duplicate
 // storm.
-func (r *Repo) ClaimDue(ctx context.Context, limit int, backoff time.Duration) ([]Notification, error) {
+func (r *Repo) ClaimDue(ctx context.Context, limit, maxAttempts int, backoff time.Duration) ([]Notification, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -199,16 +199,17 @@ func (r *Repo) ClaimDue(ctx context.Context, limit int, backoff time.Duration) (
 		 WHERE status = 'PENDING'
 		   AND next_attempt_at IS NOT NULL
 		   AND next_attempt_at <= CURRENT_TIMESTAMP
+		   AND ($2 <= 0 OR attempts < $2)
 		   -- booking.created and booking.cancelled are separate topics, so the
 		   -- cancel can be consumed first and match no rows yet; the created
 		   -- rows then arrive PENDING. Checked here, at send time, so no
 		   -- ordering of the two can chase an owner about a dead booking.
 		   AND NOT EXISTS (SELECT 1 FROM bookings b
 		                    WHERE b.id = notifications.booking_id
-		                      AND b.status IN ('CANCELLED', 'EXPIRED'))
+		                      AND b.status IN ('CANCELLED', 'EXPIRED', 'REJECTED'))
 		 ORDER BY next_attempt_at
 		 LIMIT $1
-		   FOR UPDATE SKIP LOCKED`, limit)
+		   FOR UPDATE SKIP LOCKED`, limit, maxAttempts)
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +251,7 @@ func (r *Repo) MarkSent(ctx context.Context, id string, done bool) error {
 	if done {
 		_, err := r.db.Exec(ctx, `
 			UPDATE notifications
-			   SET status = 'SENT', sent_at = CURRENT_TIMESTAMP,
+			   SET status = 'SENT', sent_at = COALESCE(sent_at, CURRENT_TIMESTAMP),
 			       next_attempt_at = NULL, last_error = NULL,
 			       updated_at = CURRENT_TIMESTAMP
 			 WHERE id = $1`, id)
@@ -316,6 +317,23 @@ func (r *Repo) Ack(ctx context.Context, bookingID string, ownerID int64) (int64,
 		   AND f.owner_id = $2
 		   AND n.recipient_role = 'OWNER'
 		   AND n.status IN ('PENDING', 'SENT')`, bookingID, ownerID)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// AckDecided stops the OWNER and ADMIN retries for a booking that has been
+// confirmed or rejected. No ownership join: the caller is the decide path,
+// which has already checked that the actor owns the venue or is an admin.
+func (r *Repo) AckDecided(ctx context.Context, bookingID string) (int64, error) {
+	tag, err := r.db.Exec(ctx, `
+		UPDATE notifications
+		   SET status = 'ACKED', acked_at = CURRENT_TIMESTAMP,
+		       next_attempt_at = NULL, updated_at = CURRENT_TIMESTAMP
+		 WHERE booking_id = $1
+		   AND recipient_role IN ('OWNER', 'ADMIN')
+		   AND status IN ('PENDING', 'SENT')`, bookingID)
 	if err != nil {
 		return 0, err
 	}
@@ -469,21 +487,14 @@ type GeoTarget struct {
 }
 
 // UsersNear returns customers eligible for a geo announcement:
-// 1. Users with valid coordinates (lat/lng) within radiusM metres of a point (distance <= radiusM).
-// 2. Users without location saved (lat IS NULL OR lng IS NULL), who are always included.
+// users with valid coordinates (lat/lng) within radiusM metres of a point (distance <= radiusM).
 //
-// For users with location, earth_box provides a bounding cube index scan (idx_user_profiles_earth)
-// and earth_distance provides the exact great-circle check. For users without location, distance is returned as -1.
-//
-// Excludes: users who opted out, deleted or suspended accounts, and the actor
-// who caused the event - nobody needs telling about their own listing.
+// Excludes: users without saved coordinates, users who opted out, deleted or
+// suspended accounts, and the actor who caused the event.
 func (r *Repo) UsersNear(ctx context.Context, lat, lng, radiusM float64, excludeUserID int64, limit int) ([]GeoTarget, error) {
 	rows, err := r.db.Query(ctx, `
 		SELECT u.id, u.full_name, u.email, u.phone_number,
-		       CASE
-		         WHEN p.lat IS NOT NULL AND p.lng IS NOT NULL THEN earth_distance(ll_to_earth(p.lat, p.lng), ll_to_earth($1, $2))
-		         ELSE -1
-		       END AS dist
+		       earth_distance(ll_to_earth(p.lat, p.lng), ll_to_earth($1, $2)) AS dist
 		  FROM user_profiles p
 		  JOIN users u ON u.id = p.id
 		  JOIN user_roles ur ON ur.user_id = u.id
@@ -494,16 +505,10 @@ func (r *Repo) UsersNear(ctx context.Context, lat, lng, radiusM float64, exclude
 		   AND u.status = 'ACTIVE'
 		   AND ro.role_name = 'ROLE_CUSTOMER'
 		   AND u.id <> $5
-		   AND (
-		     (
-		       p.lat IS NOT NULL AND p.lng IS NOT NULL
-		       AND ll_to_earth(p.lat, p.lng) <@ earth_box(ll_to_earth($1, $2), $3)
-		       AND earth_distance(ll_to_earth(p.lat, p.lng), ll_to_earth($1, $2)) <= $3
-		     )
-		     OR
-		     (p.lat IS NULL OR p.lng IS NULL)
-		   )
-		 ORDER BY (CASE WHEN p.lat IS NOT NULL AND p.lng IS NOT NULL THEN earth_distance(ll_to_earth(p.lat, p.lng), ll_to_earth($1, $2)) ELSE 99999999 END)
+		   AND p.lat IS NOT NULL AND p.lng IS NOT NULL
+		   AND ll_to_earth(p.lat, p.lng) <@ earth_box(ll_to_earth($1, $2), $3)
+		   AND earth_distance(ll_to_earth(p.lat, p.lng), ll_to_earth($1, $2)) <= $3
+		 ORDER BY dist
 		 LIMIT $4`, lat, lng, radiusM, limit, excludeUserID)
 	if err != nil {
 		return nil, err
@@ -653,24 +658,28 @@ const feedCols = `
 // unreadOnly is a filter rather than a separate method because the app uses the
 // same list with a toggle. before is a keyset cursor: OFFSET would drift as new
 // notifications arrive while the user is scrolling.
-func (r *Repo) Feed(ctx context.Context, userID int64, unreadOnly bool, before *time.Time, limit int) ([]FeedItem, error) {
+func (r *Repo) Feed(ctx context.Context, userID int64, unreadOnly bool, before *time.Time, beforeID *string, limit int) ([]FeedItem, error) {
 	// The collapse has to happen before the ordering: DISTINCT ON forces its
-	// own ORDER BY, so the newest-first sort is applied to the collapsed set in
-	// an outer query.
+	// own ORDER BY, so the newest-first sort and (created_at, id) keyset
+	// cursor are applied to the collapsed set in the outer query.
 	q := feedCols
 	if unreadOnly {
 		q += ` AND n.read_at IS NULL`
 	}
-	if before != nil {
-		q += ` AND n.created_at < $3`
-	}
-	q += ` ORDER BY n.event_type, COALESCE(n.subject_id, n.id::text), n.created_at`
-	q = `SELECT * FROM (` + q + `) f ORDER BY f.created_at DESC LIMIT $2`
+	q += ` ORDER BY n.event_type, COALESCE(n.subject_id, n.id::text), n.created_at, n.id`
+	q = `SELECT * FROM (` + q + `) f`
 
 	args := []any{userID, limit}
 	if before != nil {
-		args = append(args, *before)
+		if beforeID != nil && *beforeID != "" {
+			q += ` WHERE (f.created_at < $3 OR (f.created_at = $3 AND f.id < $4::uuid))`
+			args = append(args, *before, *beforeID)
+		} else {
+			q += ` WHERE f.created_at < $3`
+			args = append(args, *before)
+		}
 	}
+	q += ` ORDER BY f.created_at DESC, f.id DESC LIMIT $2`
 	rows, err := r.db.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err

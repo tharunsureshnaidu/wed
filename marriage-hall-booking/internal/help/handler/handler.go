@@ -57,8 +57,11 @@ func (h *Handler) Register(mux *http.ServeMux) {
 		return middleware.Chain(fn, auth, middleware.RequireRole(domain.RoleSuperAdmin))
 	}
 
-	// Authenticated User Endpoint
+	// Authenticated User Endpoints (including HELP-02 /support/queries alias)
 	mux.Handle("POST /api/v1/help/messages", auth(http.HandlerFunc(h.submit)))
+	mux.Handle("GET /api/v1/help/messages", auth(http.HandlerFunc(h.listMine)))
+	mux.Handle("POST /api/v1/support/queries", auth(http.HandlerFunc(h.submit)))
+	mux.Handle("GET /api/v1/support/queries", auth(http.HandlerFunc(h.listMine)))
 
 	// Super Admin Endpoints (ROLE_SUPER_ADMIN only)
 	mux.Handle("GET /api/v1/super-admin/help/messages", superAdmin(h.list))
@@ -91,6 +94,59 @@ func (h *Handler) submit(w http.ResponseWriter, r *http.Request) {
 		"/api/v1/help/messages/"+res.ID,
 		res,
 	)
+}
+
+// listMine returns paginated Help Center messages belonging strictly to the authenticated user.
+func (h *Handler) listMine(w http.ResponseWriter, r *http.Request) {
+	userID, ok := middleware.UserID(r.Context())
+	if !ok || userID <= 0 {
+		response.Error(w, http.StatusUnauthorized, "Authentication required", "UNAUTHORIZED")
+		return
+	}
+
+	page, size := httpx.Page(r)
+	if lStr := strings.TrimSpace(r.URL.Query().Get("limit")); lStr != "" {
+		l, err := strconv.Atoi(lStr)
+		if err != nil || l <= 0 {
+			response.Error(w, http.StatusBadRequest, "Invalid limit parameter", "VALIDATION_ERROR")
+			return
+		}
+		if l > 100 {
+			l = 100
+		}
+		size = l
+	}
+	if pStr := strings.TrimSpace(r.URL.Query().Get("page")); pStr != "" {
+		p, err := strconv.Atoi(pStr)
+		if err != nil || p < 0 {
+			response.Error(w, http.StatusBadRequest, "Invalid page parameter", "VALIDATION_ERROR")
+			return
+		}
+		page = p
+	}
+
+	filter := dto.HelpMessageFilter{
+		Page:      page,
+		Limit:     size,
+		UserID:    &userID,
+		SortBy:    "created_at",
+		SortOrder: "DESC",
+	}
+	if statusVal := strings.TrimSpace(r.URL.Query().Get("status")); statusVal != "" {
+		upper := strings.ToUpper(statusVal)
+		if !helpdomain.HelpCenterStatus(upper).Valid() {
+			response.Error(w, http.StatusBadRequest, "Status filter must be NEW or READ", "VALIDATION_ERROR")
+			return
+		}
+		filter.Status = &upper
+	}
+
+	paged, err := h.svc.ListAll(r.Context(), filter)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	response.OK(w, "Help center messages retrieved successfully", paged)
 }
 
 // list returns a paginated, searchable, and filterable list of Help Center messages for Super Admin.
@@ -230,6 +286,14 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 	response.OK(w, "Help center message deleted successfully", nil)
 }
 
+var helpIST = func() *time.Location {
+	loc, err := time.LoadLocation("Asia/Kolkata")
+	if err != nil {
+		return time.FixedZone("IST", 5*3600+30*60)
+	}
+	return loc
+}()
+
 func parseDate(val string, endOfDay bool) (*time.Time, error) {
 	val = strings.TrimSpace(val)
 	if val == "" {
@@ -241,18 +305,18 @@ func parseDate(val string, endOfDay bool) (*time.Time, error) {
 		return &t, nil
 	}
 
-	// 2. YYYY-MM-DD
-	if t, err := time.Parse("2006-01-02", val); err == nil {
+	// 2. YYYY-MM-DD (interpreted in IST for India calendar day boundaries)
+	if t, err := time.ParseInLocation("2006-01-02", val, helpIST); err == nil {
 		if endOfDay {
-			t = time.Date(t.Year(), t.Month(), t.Day(), 23, 59, 59, 999999999, time.UTC)
+			t = time.Date(t.Year(), t.Month(), t.Day(), 23, 59, 59, 999999999, helpIST)
 		} else {
-			t = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+			t = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, helpIST)
 		}
 		return &t, nil
 	}
 
 	// 3. YYYY-MM-DD HH:MM:SS
-	if t, err := time.Parse("2006-01-02 15:04:05", val); err == nil {
+	if t, err := time.ParseInLocation("2006-01-02 15:04:05", val, helpIST); err == nil {
 		return &t, nil
 	}
 

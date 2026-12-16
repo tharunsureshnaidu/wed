@@ -36,6 +36,11 @@ const (
 	RoleSuperAdmin = "ROLE_SUPER_ADMIN"
 )
 
+const (
+	ProviderLocal  = "LOCAL"
+	ProviderGoogle = "GOOGLE"
+)
+
 type User struct {
 	ID                  int64
 	FullName            string
@@ -51,6 +56,8 @@ type User struct {
 	LastLoginAt         *time.Time
 	IsDeleted           bool
 	Roles               []string
+	AuthProvider        string
+	GoogleID            *string
 }
 
 // Username is the JWT subject: email if present, else phone. Mirrors the Java

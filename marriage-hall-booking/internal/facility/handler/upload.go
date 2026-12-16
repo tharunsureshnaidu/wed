@@ -64,7 +64,7 @@ func isMultipart(r *http.Request) bool {
 // sending a prepared object does) or as individual form fields (what a plain
 // HTML form posts); both are accepted.
 func decodeMultipart(r *http.Request, dst *facilityReq) ([]*multipart.FileHeader, error) {
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	if err := r.ParseMultipartForm(16 << 20); err != nil {
 		return nil, fmt.Errorf("could not read the form: %w", err)
 	}
 	if blob := r.FormValue("data"); blob != "" {
@@ -94,6 +94,15 @@ func decodeMultipart(r *http.Request, dst *facilityReq) ([]*multipart.FileHeader
 	}
 
 	files := r.MultipartForm.File["images"]
+	if len(files) == 0 {
+		files = r.MultipartForm.File["image"]
+	}
+	if len(files) == 0 {
+		files = r.MultipartForm.File["photos"]
+	}
+	if len(files) == 0 {
+		files = r.MultipartForm.File["coverImage"]
+	}
 	if len(files) > maxImages {
 		return nil, fmt.Errorf("at most %d images per request", maxImages)
 	}
@@ -133,7 +142,11 @@ func (h *Handler) saveUpload(ctx context.Context, fh *multipart.FileHeader, kind
 	// through and are stored as uploaded.
 	body, size := io.Reader(f), fh.Size
 	if kind == storage.Image {
-		if small, ct, newExt, ok := compressImage(f); ok {
+		small, ct, newExt, ok, cErr := compressImage(f)
+		if cErr != nil {
+			return "", cErr
+		}
+		if ok {
 			body, size, sniffed, ext = bytes.NewReader(small), int64(len(small)), ct, newExt
 			logger.Debug("image compressed", logger.Component, "storage",
 				"from", fh.Size, "to", size)
@@ -185,7 +198,11 @@ func (h *Handler) spoolUpload(fh *multipart.FileHeader, kind storage.Kind) (
 
 	body, limit := io.Reader(f), fh.Size
 	if kind == storage.Image {
-		if small, ct, newExt, ok := compressImage(f); ok {
+		small, ct, newExt, ok, cErr := compressImage(f)
+		if cErr != nil {
+			return "", "", "", 0, cErr
+		}
+		if ok {
 			body, limit, sniffed, ext = bytes.NewReader(small), int64(len(small)), ct, newExt
 		} else if _, err := f.Seek(0, io.SeekStart); err != nil {
 			return "", "", "", 0, err
@@ -234,12 +251,6 @@ func baseURLOf(r *http.Request) string {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host
-}
-
-// ServeUploads registers the static handler for saved files.
-func ServeUploads(mux *http.ServeMux) {
-	fs := http.FileServer(http.Dir(uploadDir))
-	mux.Handle("GET /uploads/", http.StripPrefix("/uploads/", fs))
 }
 
 // decodeFormNumbers fills the numeric and boolean fields from a plain HTML

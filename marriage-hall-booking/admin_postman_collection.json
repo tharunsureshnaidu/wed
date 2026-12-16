@@ -1,0 +1,3461 @@
+{
+  "info": {
+    "name": "ApnaVenue — Admin APIs Collection",
+    "description": "# ApnaVenue / Marriage Hall Booking — Admin APIs Collection\n\nComprehensive Postman collection for all **Administrator**, **Super Administrator**, and **Platform Moderation** APIs across the Marriage Hall & Venue Booking platform.\n\n### 🔐 Authentication:\n- All endpoints use the collection-level variable `{{adminToken}}` (Bearer JWT).\n- To obtain a fresh admin token, simply execute the request in **00. Admin Authentication -> Admin Login**.\n- Pre-configured with default credentials: `admin@example.com` / `Admin@123`.\n\n### 📦 Coverage:\n- **00. Admin Authentication** (Login)\n- **01. Dashboard & Analytics** (Overview & Decisions Audit)\n- **02. User Management** (List, Create Staff, Edit, Block/Unblock, Delete)\n- **03. Vendor & KYC Management** (List, Document Inspection, Approve/Reject)\n- **04. Venue & Facility Approvals** (Inspection, Approve, Reject, Patch, Rating Pin/Unpin)\n- **05. Venue Content & Moderation Overrides** (Amenities, Facility Block/Unblock)\n- **06. Ratings & Reviews Moderation** (List, Seed, Edit, Approve, Reject, Delete)\n- **07. Platform Coupons Management** (Global Promo Code CRUD)\n- **08. App Feedback** (Feedback List)\n- **09. Platform FAQs Management** (Help Center FAQ CRUD)\n- **10. Contact Us Inquiries** (Customer Leads & Deletion)\n- **11. Privacy Policy Management** (List, Draft & Update)\n- **12. Support Helpline Settings** (Customer Care Phone, Email, WhatsApp, Address)\n- **13. Payment & Cancellation Policy Settings** (Global Marketplace Defaults & Venue Overrides)\n- **14. Refunds & Booking Overrides** (Partial/Full Refund & Admin Decision Overrides)\n- **15. Fraud Reports** (Create Fraud Flag)\n- **16. Super Admin Help Center** (Support Message Queue, Inspection & Deletion)\n\n### 🧪 Dynamic Test Variables:\nTest scripts automatically parse response envelopes and set variables (`{{userId}}`, `{{vendorId}}`, `{{facilityId}}`, `{{couponId}}`, `{{reviewId}}`, `{{feedbackId}}`, `{{faqId}}`, `{{contactUsId}}`, etc.) to allow continuous, chained testing out of the box.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{adminToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Ensure default collection variables are present",
+          "if (!pm.collectionVariables.get('baseUrl')) {",
+          "    pm.collectionVariables.set('baseUrl', 'http://localhost:8080');",
+          "}",
+          "if (!pm.collectionVariables.get('adminEmail')) {",
+          "    pm.collectionVariables.set('adminEmail', 'admin@example.com');",
+          "}",
+          "if (!pm.collectionVariables.get('adminPassword')) {",
+          "    pm.collectionVariables.set('adminPassword', 'Admin@123');",
+          "}"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080",
+      "type": "string"
+    },
+    {
+      "key": "adminEmail",
+      "value": "admin@example.com",
+      "type": "string"
+    },
+    {
+      "key": "adminPassword",
+      "value": "Admin@123",
+      "type": "string"
+    },
+    {
+      "key": "adminToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "refreshToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "userId",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "vendorId",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "facilityId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "reviewId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "couponId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "feedbackId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "faqId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "contactUsId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "policyId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "paymentId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "bookingId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "fraudReportId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "messageId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "amenityId",
+      "value": "1",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "00. Admin Authentication",
+      "item": [
+        {
+          "name": "Admin Login (Get & Store adminToken)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "login"
+              ]
+            },
+            "description": "Logs in with seeded admin credentials (admin@example.com / Admin@123). Automatically captures and saves `adminToken` in collection variables for all subsequent requests.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"{{adminEmail}}\",\n  \"password\": \"{{adminPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {\n    const res = pm.response.json();\n    if (res && res.data && res.data.accessToken) {\n        pm.collectionVariables.set('adminToken', res.data.accessToken);\n        if (res.data.refreshToken) pm.collectionVariables.set('refreshToken', res.data.refreshToken);\n        console.log('✅ adminToken captured and saved successfully.');\n    }\n}",
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "01. Dashboard & Analytics",
+      "item": [
+        {
+          "name": "Get Dashboard Overview",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/dashboard",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "dashboard"
+              ]
+            },
+            "description": "Admin overview metrics: Total Registered Users, Total Hotels, Total Marriage Halls, Total Bookings, and Gross Revenue."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {\n    const res = pm.response.json();\n    pm.test('Contains platform overview metrics', function() {\n        pm.expect(res.data).to.have.property('totalUsers');\n        pm.expect(res.data).to.have.property('totalBookings');\n    });\n}",
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Decision Analytics & Audit Stats",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/analytics/decisions?entity=booking&from=2026-01-01&until=2026-12-31",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "analytics",
+                "decisions"
+              ],
+              "query": [
+                {
+                  "key": "entity",
+                  "value": "booking",
+                  "description": "Filter by entity: booking or facility"
+                },
+                {
+                  "key": "from",
+                  "value": "2026-01-01",
+                  "description": "Start date (YYYY-MM-DD)"
+                },
+                {
+                  "key": "until",
+                  "value": "2026-12-31",
+                  "description": "End date (YYYY-MM-DD)"
+                }
+              ]
+            },
+            "description": "Admin approval, rejection, and decision trends for operational auditing."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "02. User Management",
+      "item": [
+        {
+          "name": "List Users (Filtered & Paginated)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/users?page=0&size=20&search=&role=&status=",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "users"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0",
+                  "description": "Page number (0-indexed)"
+                },
+                {
+                  "key": "size",
+                  "value": "20",
+                  "description": "Number of users per page"
+                },
+                {
+                  "key": "search",
+                  "value": "",
+                  "description": "Search query for name, email or phone"
+                },
+                {
+                  "key": "role",
+                  "value": "",
+                  "description": "Filter by role e.g. ROLE_CUSTOMER, ROLE_HALL_OWNER"
+                },
+                {
+                  "key": "status",
+                  "value": "",
+                  "description": "Filter by status: ACTIVE, INACTIVE, SUSPENDED"
+                }
+              ]
+            },
+            "description": "Retrieves a paginated list of all platform accounts."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {\n    const res = pm.response.json();\n    const items = res.data && (res.data.content || res.data.items || res.data);\n    if (Array.isArray(items) && items.length > 0) {\n        pm.collectionVariables.set('userId', items[0].id);\n        console.log('Stored sample userId:', items[0].id);\n    }\n}",
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create User / Staff (Direct Provisioning)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/users",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "users"
+              ]
+            },
+            "description": "Provisions an already verified staff or admin account directly without requiring OTP email verification.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Rahul Staff Admin\",\n  \"email\": \"staff+test@apnavenue.com\",\n  \"phoneNumber\": \"+919876500001\",\n  \"password\": \"Password@123\",\n  \"role\": \"ROLE_STAFF\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200 || pm.response.code === 201) {\n    const res = pm.response.json();\n    if (res.data && res.data.id) {\n        pm.collectionVariables.set('userId', res.data.id);\n    }\n}",
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update User Details & Status",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/users/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "users",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{userId}}",
+                  "description": "User ID to update"
+                }
+              ]
+            },
+            "description": "Modifies user profile details or switches account status between ACTIVE, INACTIVE, SUSPENDED.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Rahul Sharma Senior Lead\",\n  \"status\": \"ACTIVE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Block / Unblock User or Listing",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/block",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "block"
+              ]
+            },
+            "description": "Explicitly blocks or unblocks a user or venue listing. Set `action` to `BLOCK` or `UNBLOCK`. Supports `type`: `user`, `HOTEL`, `HALL` (or `MARRIAGE_HALL`). For users, `id` (string) or `userId` (integer) is accepted; for facilities, `id` must be the facility UUID.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"id\": \"{{userId}}\",\n  \"type\": \"user\",\n  \"action\": \"BLOCK\",\n  \"reason\": \"Suspicious fraudulent booking activity\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete User Account",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/users/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "users",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{userId}}",
+                  "description": "User ID to delete"
+                }
+              ]
+            },
+            "description": "Permanently deletes a user account from the database (returns 409 Conflict if the user has existing bookings, payments, or related records)."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "03. Vendor & KYC Management",
+      "item": [
+        {
+          "name": "List Vendors & KYC Status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vendors?status=PENDING&search=&page=0&size=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vendors"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "PENDING",
+                  "description": "KYC status: PENDING, APPROVED, REJECTED"
+                },
+                {
+                  "key": "search",
+                  "value": "",
+                  "description": "Search by business name, owner name or phone"
+                },
+                {
+                  "key": "page",
+                  "value": "0",
+                  "description": "Page number"
+                },
+                {
+                  "key": "size",
+                  "value": "20",
+                  "description": "Page size"
+                }
+              ]
+            },
+            "description": "Lists registered venue vendors along with their KYC verification states."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {\n    const res = pm.response.json();\n    const items = res.data && (res.data.content || res.data.items || res.data);\n    if (Array.isArray(items) && items.length > 0) {\n        pm.collectionVariables.set('vendorId', items[0].id || items[0].userId);\n    }\n}",
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Vendor Details & KYC Documents",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vendors/:vendorId",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vendors",
+                ":vendorId"
+              ],
+              "variable": [
+                {
+                  "key": "vendorId",
+                  "value": "{{vendorId}}",
+                  "description": "Vendor ID"
+                }
+              ]
+            },
+            "description": "Detailed view of vendor profile, tax identifiers (GST/PAN), and uploaded identity documents."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Approve Vendor KYC",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vendors/:vendorId/kyc/approve",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vendors",
+                ":vendorId",
+                "kyc",
+                "approve"
+              ],
+              "variable": [
+                {
+                  "key": "vendorId",
+                  "value": "{{vendorId}}",
+                  "description": "Vendor ID"
+                }
+              ]
+            },
+            "description": "Approves vendor KYC application and unlocks facility publication permissions.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"notes\": \"All identity and tax documents verified successfully\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject Vendor KYC",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/vendors/:vendorId/kyc/reject?reason=Document%20unreadable",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "vendors",
+                ":vendorId",
+                "kyc",
+                "reject"
+              ],
+              "query": [
+                {
+                  "key": "reason",
+                  "value": "Document unreadable",
+                  "description": "Rejection explanation"
+                }
+              ],
+              "variable": [
+                {
+                  "key": "vendorId",
+                  "value": "{{vendorId}}",
+                  "description": "Vendor ID"
+                }
+              ]
+            },
+            "description": "Rejects vendor KYC application with explicit remarks and notifies the vendor.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"GST document was blurry and expired. Please upload valid certificate.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "04. Venue & Facility Approvals",
+      "item": [
+        {
+          "name": "List Facilities (All Statuses)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/facilities?type=&status=PENDING&search=&page=0&size=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "facilities"
+              ],
+              "query": [
+                {
+                  "key": "type",
+                  "value": "",
+                  "description": "Filter by type: MARRIAGE_HALL or HOTEL"
+                },
+                {
+                  "key": "status",
+                  "value": "PENDING",
+                  "description": "Filter by status: PENDING, APPROVED, REJECTED, BLOCKED"
+                },
+                {
+                  "key": "search",
+                  "value": "",
+                  "description": "Search by venue name or city"
+                },
+                {
+                  "key": "page",
+                  "value": "0",
+                  "description": "Page number"
+                },
+                {
+                  "key": "size",
+                  "value": "20",
+                  "description": "Page size"
+                }
+              ]
+            },
+            "description": "Lists facilities across all moderation statuses."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {\n    const res = pm.response.json();\n    const items = res.data && (res.data.content || res.data.items || res.data);\n    if (Array.isArray(items) && items.length > 0) {\n        pm.collectionVariables.set('facilityId', items[0].id);\n        console.log('Stored sample facilityId:', items[0].id);\n    }\n}",
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Single-Call Full Venue Overview",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/facilities/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "facilities",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{facilityId}}",
+                  "description": "Facility UUID"
+                }
+              ]
+            },
+            "description": "Comprehensive single-call view of the venue: base record, packages, pricing rules, amenities, images, reviews, and owner details, even if unpublished."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Approve Facility for Public Listing",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/facilities/:id/approve?status=APPROVED",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "facilities",
+                ":id",
+                "approve"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "APPROVED",
+                  "description": "Status to apply: APPROVED or REJECTED"
+                }
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{facilityId}}",
+                  "description": "Facility UUID"
+                }
+              ]
+            },
+            "description": "Marks a facility listing as APPROVED so it is visible in public searches."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject / Block Facility Listing",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/facilities/:id/approve?status=REJECTED",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "facilities",
+                ":id",
+                "approve"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "REJECTED",
+                  "description": "Status: REJECTED or BLOCKED"
+                }
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{facilityId}}",
+                  "description": "Facility UUID"
+                }
+              ]
+            },
+            "description": "Rejects or blocks a facility listing and notifies the venue owner."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Partial Update Facility Fields (PATCH)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/facilities/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "facilities",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{facilityId}}",
+                  "description": "Facility UUID"
+                }
+              ]
+            },
+            "description": "Granularly updates selected fields on a venue without overwriting unspecified values.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Grand Royal Palace & Convention Center\",\n  \"contactPhone\": \"+919876543210\",\n  \"contactEmail\": \"palace@example.com\",\n  \"website\": \"https://grandroyalpalace.example.com\",\n  \"basePricePerDay\": 125000,\n  \"discountPercent\": 10,\n  \"discountLabel\": \"Festive Special\",\n  \"isFeatured\": true,\n  \"status\": \"APPROVED\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Pin Manual / Imported Venue Rating",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/facilities/:id/rating",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "facilities",
+                ":id",
+                "rating"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{facilityId}}",
+                  "description": "Facility UUID"
+                }
+              ]
+            },
+            "description": "Pins an imported rating for venues migrated from external sources so initial user reviews do not overwrite the reputation score.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"avgRating\": 4.5,\n  \"reviewCount\": 180\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Unpin Rating (Restore Auto Recalculation)",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/facilities/:id/rating",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "facilities",
+                ":id",
+                "rating"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{facilityId}}",
+                  "description": "Facility UUID"
+                }
+              ]
+            },
+            "description": "Clears pinned rating flag and recomputes the venue's average rating dynamically from platform review rows."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "05. Venue Content & Moderation Overrides",
+      "item": [
+        {
+          "name": "Attach Amenity to Facility",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/facilities/:id/amenities/:amenityId",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "facilities",
+                ":id",
+                "amenities",
+                ":amenityId"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{facilityId}}",
+                  "description": "Facility UUID"
+                },
+                {
+                  "key": "amenityId",
+                  "value": "{{amenityId}}",
+                  "description": "Amenity ID"
+                }
+              ]
+            },
+            "description": "Attaches an amenity tag (e.g. AC, Parking, Catering) to a venue."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Remove Amenity from Facility",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/facilities/:id/amenities/:amenityId",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "facilities",
+                ":id",
+                "amenities",
+                ":amenityId"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{facilityId}}",
+                  "description": "Facility UUID"
+                },
+                {
+                  "key": "amenityId",
+                  "value": "{{amenityId}}",
+                  "description": "Amenity ID"
+                }
+              ]
+            },
+            "description": "Detaches an amenity tag from a venue."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Block Facility Listing",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/facilities/:id/block",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "facilities",
+                ":id",
+                "block"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{facilityId}}",
+                  "description": "Facility UUID"
+                }
+              ]
+            },
+            "description": "Blocks a facility listing (sets status to BLOCKED; returns 409 if already BLOCKED)."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Unblock Facility Listing (Admin Only)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/facilities/:id/unblock",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "facilities",
+                ":id",
+                "unblock"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{facilityId}}",
+                  "description": "Facility UUID"
+                }
+              ]
+            },
+            "description": "Unblocks a BLOCKED facility listing back to APPROVED (ROLE_ADMIN only)."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "06. Ratings & Reviews Moderation",
+      "item": [
+        {
+          "name": "List Reviews for Moderation",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/reviews?status=PENDING&facilityId=&page=0&size=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "reviews"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "PENDING",
+                  "description": "Filter: PENDING, APPROVED, REJECTED"
+                },
+                {
+                  "key": "facilityId",
+                  "value": "",
+                  "description": "Optional filter by facility UUID"
+                },
+                {
+                  "key": "page",
+                  "value": "0",
+                  "description": "Page number"
+                },
+                {
+                  "key": "size",
+                  "value": "20",
+                  "description": "Page size"
+                }
+              ]
+            },
+            "description": "Lists customer reviews awaiting moderation."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {\n    const res = pm.response.json();\n    const items = res.data && (res.data.content || res.data.items || res.data);\n    if (Array.isArray(items) && items.length > 0) {\n        pm.collectionVariables.set('reviewId', items[0].id);\n    }\n}",
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin Seed Review Creation",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/reviews",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "reviews"
+              ]
+            },
+            "description": "Directly publishes a seed review without requiring a confirmed customer booking ID.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"facilityId\": \"{{facilityId}}\",\n  \"rating\": 5,\n  \"title\": \"Spectacular Ambience and Impeccable Service\",\n  \"comment\": \"Hosted a family reception here. The banquet halls were spotless, catering was authentic and staff was courteous.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200 || pm.response.code === 201) {\n    const res = pm.response.json();\n    if (res.data && res.data.id) {\n        pm.collectionVariables.set('reviewId', res.data.id);\n    }\n}",
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update Review Text & Rating",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/reviews/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "reviews",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{reviewId}}",
+                  "description": "Review ID"
+                }
+              ]
+            },
+            "description": "Modifies offensive wording, typos, or corrected ratings.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"facilityId\": \"{{facilityId}}\",\n  \"rating\": 4,\n  \"title\": \"Very Good Venue with Pleasant Decor\",\n  \"comment\": \"Excellent atmosphere; parking area was well organized.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Approve Review",
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/reviews/:id/approve",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "reviews",
+                ":id",
+                "approve"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{reviewId}}",
+                  "description": "Review ID"
+                }
+              ]
+            },
+            "description": "Approves review so it is visible publicly on the facility page."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject Review",
+          "request": {
+            "method": "PATCH",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/reviews/:id/reject",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "reviews",
+                ":id",
+                "reject"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{reviewId}}",
+                  "description": "Review ID"
+                }
+              ]
+            },
+            "description": "Hides spam or inappropriate reviews from public view."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete Review Permanently",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/reviews/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "reviews",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{reviewId}}",
+                  "description": "Review ID"
+                }
+              ]
+            },
+            "description": "Permanently removes a spam review row."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "07. Platform Coupons Management",
+      "item": [
+        {
+          "name": "List Platform Coupons",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/coupons",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "coupons"
+              ]
+            },
+            "description": "Lists all global platform promotional coupons created by administrators."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {\n    const res = pm.response.json();\n    const items = res.data && (res.data.content || res.data.items || res.data);\n    if (Array.isArray(items) && items.length > 0) {\n        pm.collectionVariables.set('couponId', items[0].id);\n    }\n}",
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create Platform Coupon",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/coupons",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "coupons"
+              ]
+            },
+            "description": "Generates a platform-wide promotional discount code applicable across all venues.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"DIWALI2026\",\n  \"description\": \"Diwali Festive Season Platform Bonanza\",\n  \"discountType\": \"PERCENTAGE\",\n  \"discountValue\": 15,\n  \"maxDiscount\": 5000,\n  \"minBookingAmount\": 25000,\n  \"validFrom\": \"2026-10-01T00:00:00Z\",\n  \"validUntil\": \"2026-12-31T23:59:59Z\",\n  \"usageLimit\": 500\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200 || pm.response.code === 201) {\n    const res = pm.response.json();\n    if (res.data && res.data.id) {\n        pm.collectionVariables.set('couponId', res.data.id);\n    }\n}",
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update Platform Coupon",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/coupons/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "coupons",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{couponId}}",
+                  "description": "Coupon ID"
+                }
+              ]
+            },
+            "description": "Updates discount terms, minimum spend, or validity window.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"DIWALI2026\",\n  \"description\": \"Updated Festive Bonanza with Increased Limit\",\n  \"discountType\": \"PERCENTAGE\",\n  \"discountValue\": 20,\n  \"maxDiscount\": 7500,\n  \"minBookingAmount\": 30000,\n  \"usageLimit\": 1000\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete Platform Coupon",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/coupons/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "coupons",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{couponId}}",
+                  "description": "Coupon ID"
+                }
+              ]
+            },
+            "description": "Deactivates and removes an administrative coupon."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "08. App Feedback",
+      "item": [
+        {
+          "name": "List App Feedback",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/feedback?page=0&size=20&status=&rating=&search=&sort=created_at%2Cdesc",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "feedback"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0",
+                  "description": "Page number"
+                },
+                {
+                  "key": "size",
+                  "value": "20",
+                  "description": "Page size"
+                },
+                {
+                  "key": "status",
+                  "value": "",
+                  "description": "Filter: NEW, RESOLVED, INVESTIGATING"
+                },
+                {
+                  "key": "rating",
+                  "value": "",
+                  "description": "Filter by star rating (1-5)"
+                },
+                {
+                  "key": "search",
+                  "value": "",
+                  "description": "Search query in feedback text"
+                },
+                {
+                  "key": "sort",
+                  "value": "created_at,desc",
+                  "description": "Sort column and direction"
+                }
+              ]
+            },
+            "description": "Lists feedback, bugs, and app rating submissions from users."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {\n    const res = pm.response.json();\n    const items = res.data && (res.data.content || res.data.items || res.data);\n    if (Array.isArray(items) && items.length > 0) {\n        pm.collectionVariables.set('feedbackId', items[0].id);\n    }\n}",
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "09. Platform FAQs Management",
+      "item": [
+        {
+          "name": "List FAQs (Admin)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/faqs?page=0&size=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "faqs"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0",
+                  "description": "Page index"
+                },
+                {
+                  "key": "size",
+                  "value": "20",
+                  "description": "Page size"
+                }
+              ]
+            },
+            "description": "Fetches all platform FAQs for administrative management."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {\n    const res = pm.response.json();\n    const items = res.data && (res.data.content || res.data.items || res.data);\n    if (Array.isArray(items) && items.length > 0) {\n        pm.collectionVariables.set('faqId', items[0].id);\n    }\n}",
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create Platform FAQ",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/faqs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "faqs"
+              ]
+            },
+            "description": "Creates a new FAQ question and rich HTML answer.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"question\": \"How do advance payments and token deposits work?\",\n  \"answer\": \"<p>When booking a hall, customers pay an advance deposit set by the venue policy. The remaining balance is payable prior to check-in as stipulated in your agreement.</p>\",\n  \"displayOrder\": 1,\n  \"isActive\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200 || pm.response.code === 201) {\n    const res = pm.response.json();\n    if (res.data && res.data.id) {\n        pm.collectionVariables.set('faqId', res.data.id);\n    }\n}",
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get FAQ by ID",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/faqs/:faqId",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "faqs",
+                ":faqId"
+              ],
+              "variable": [
+                {
+                  "key": "faqId",
+                  "value": "{{faqId}}",
+                  "description": "FAQ ID"
+                }
+              ]
+            },
+            "description": "Inspects a single FAQ record."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update FAQ",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/faqs/:faqId",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "faqs",
+                ":faqId"
+              ],
+              "variable": [
+                {
+                  "key": "faqId",
+                  "value": "{{faqId}}",
+                  "description": "FAQ ID"
+                }
+              ]
+            },
+            "description": "Updates FAQ content, display priority sequence, or active visibility.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"question\": \"How do advance payments and token deposits work?\",\n  \"answer\": \"<p>Updated policy: Customers pay a secure advance deposit via UPI, Card, or Netbanking. The balance is due 72 hours prior to the event date.</p>\",\n  \"displayOrder\": 1,\n  \"isActive\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete FAQ",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/faqs/:faqId",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "faqs",
+                ":faqId"
+              ],
+              "variable": [
+                {
+                  "key": "faqId",
+                  "value": "{{faqId}}",
+                  "description": "FAQ ID"
+                }
+              ]
+            },
+            "description": "Removes an obsolete FAQ record."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "10. Contact Us Inquiries",
+      "item": [
+        {
+          "name": "List Inquiries",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/contact-us?page=0&size=20&status=OPEN",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "contact-us"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "0",
+                  "description": "Page number"
+                },
+                {
+                  "key": "size",
+                  "value": "20",
+                  "description": "Page size"
+                },
+                {
+                  "key": "status",
+                  "value": "OPEN",
+                  "description": "Filter: OPEN, RESOLVED, IN_PROGRESS"
+                }
+              ]
+            },
+            "description": "Lists incoming inquiries, partnership requests, and customer leads from the Contact Us form."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {\n    const res = pm.response.json();\n    const items = res.data && (res.data.content || res.data.items || res.data);\n    if (Array.isArray(items) && items.length > 0) {\n        pm.collectionVariables.set('contactUsId', items[0].id);\n    }\n}",
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Inquiry by ID",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/contact-us/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "contact-us",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{contactUsId}}",
+                  "description": "Inquiry ID"
+                }
+              ]
+            },
+            "description": "Fetches full details of a customer contact submission."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete Inquiry",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/contact-us/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "contact-us",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{contactUsId}}",
+                  "description": "Inquiry ID"
+                }
+              ]
+            },
+            "description": "Soft deletes spam or obsolete contact inquiries."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "11. Privacy Policy Management",
+      "item": [
+        {
+          "name": "List Privacy Policy Versions",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/privacy-policy",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "privacy-policy"
+              ]
+            },
+            "description": "Lists all historical, active, and drafted privacy policy versions."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {\n    const res = pm.response.json();\n    const items = res.data && (res.data.content || res.data.items || res.data);\n    if (Array.isArray(items) && items.length > 0) {\n        pm.collectionVariables.set('policyId', items[0].id);\n    }\n}",
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Draft New Privacy Policy Version",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/privacy-policy",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "privacy-policy"
+              ]
+            },
+            "description": "Drafts a new privacy policy revision.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Platform Privacy Policy v2.1\",\n  \"content\": \"<h1>Privacy Policy v2.1</h1><p>We collect only essential booking data to facilitate venue reservation, payment processing, and SMS confirmations.</p>\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200 || pm.response.code === 201) {\n    const res = pm.response.json();\n    if (res.data && res.data.id) {\n        pm.collectionVariables.set('policyId', res.data.id);\n    }\n}",
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update Policy Draft Content",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/privacy-policy/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "privacy-policy",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{policyId}}",
+                  "description": "Policy ID"
+                }
+              ]
+            },
+            "description": "Edits policy draft text before publication.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Platform Privacy Policy v2.1 (Final Draft)\",\n  \"content\": \"<h1>Privacy Policy v2.1</h1><p>Comprehensive terms explaining encrypted customer data storage and payment gateway handling.</p>\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "12. Customer Support Helpline Settings",
+      "item": [
+        {
+          "name": "Get Support Helpline Settings",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/support",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "support"
+              ]
+            },
+            "description": "Retrieves official support contact channels (Email, Phone, WhatsApp, Operational Hours, and Physical Address) displayed in mobile apps."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update Support Helpline Settings",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/support",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "support"
+              ]
+            },
+            "description": "Live-updates support contact details across the platform.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"supportEmail\": \"support@apnavenue.com\",\n  \"supportPhone\": \"+918001234567\",\n  \"supportWhatsapp\": \"+918001234567\",\n  \"supportHours\": \"9:00 AM - 9:00 PM (Mon-Sun)\",\n  \"supportAddress\": \"123 Tech Park, MG Road, Bengaluru, Karnataka, 560001\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "13. Payment & Cancellation Policy Settings",
+      "item": [
+        {
+          "name": "Get Default Platform Payment Policy",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-policies",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-policies"
+              ]
+            },
+            "description": "Retrieves the marketplace default policy for booking deposits and cancellation windows."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Set Platform Default Payment Policy",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-policies",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-policies"
+              ]
+            },
+            "description": "Configures default booking advance %, minimum/maximum advance caps, and cancellation refund penalties across all venues.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"advancePercent\": 50,\n  \"minAdvanceAmount\": 2000,\n  \"maxAdvanceAmount\": 100000,\n  \"balanceDueHoursBeforeEvent\": 72,\n  \"cancellationWindowHours\": 168,\n  \"cancellationPenaltyPercent\": 25\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Venue Specific Payment Policy",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/facilities/:facilityId/payment-policy",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "facilities",
+                ":facilityId",
+                "payment-policy"
+              ],
+              "variable": [
+                {
+                  "key": "facilityId",
+                  "value": "{{facilityId}}",
+                  "description": "Facility UUID"
+                }
+              ]
+            },
+            "description": "Reads custom payment and cancellation policy rules assigned to a specific venue."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Set Venue Payment Policy Override",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/facilities/:facilityId/payment-policy",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "facilities",
+                ":facilityId",
+                "payment-policy"
+              ],
+              "variable": [
+                {
+                  "key": "facilityId",
+                  "value": "{{facilityId}}",
+                  "description": "Facility UUID"
+                }
+              ]
+            },
+            "description": "Overrides default marketplace payment terms for a specific facility.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"advancePercent\": 40,\n  \"minAdvanceAmount\": 5000,\n  \"maxAdvanceAmount\": 150000,\n  \"balanceDueHoursBeforeEvent\": 48,\n  \"cancellationWindowHours\": 120,\n  \"cancellationPenaltyPercent\": 20\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "14. Refunds & Booking Overrides",
+      "item": [
+        {
+          "name": "Initiate Payment Refund",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/refunds/:paymentId",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "refunds",
+                ":paymentId"
+              ],
+              "variable": [
+                {
+                  "key": "paymentId",
+                  "value": "{{paymentId}}",
+                  "description": "Payment ID to refund"
+                }
+              ]
+            },
+            "description": "Initiates partial or full refunds against a confirmed payment transaction.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 5000,\n  \"reason\": \"Customer cancellation as per policy\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin Override: Confirm Booking",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/bookings/:id/confirm",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "bookings",
+                ":id",
+                "confirm"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{bookingId}}",
+                  "description": "Booking UUID"
+                }
+              ]
+            },
+            "description": "Allows an administrator to manually override and confirm a customer booking.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"confirm\",\n  \"reason\": \"Admin verified venue availability with venue manager directly.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin Override: Reject Booking",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/bookings/:id/reject",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "bookings",
+                ":id",
+                "reject"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{bookingId}}",
+                  "description": "Booking UUID"
+                }
+              ]
+            },
+            "description": "Allows an administrator to reject a booking in dispute and trigger refund processing.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Venue has an offline conflict on the requested date.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update Booking Status (Status API)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/bookings/:id/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "bookings",
+                ":id",
+                "status"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{bookingId}}",
+                  "description": "Booking UUID"
+                }
+              ]
+            },
+            "description": "Alternative status transition endpoint supporting confirm or reject actions.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"confirm\",\n  \"reason\": \"Admin status review passed.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "15. Fraud Reports",
+      "item": [
+        {
+          "name": "Create Fraud Report Flag",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/admin/fraud-reports?targetType=VENDOR&targetId=%7B%7BvendorId%7D%7D&reason=Suspicious%20activity%20pattern%20and%20fake%20listing%20complaints",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "admin",
+                "fraud-reports"
+              ],
+              "query": [
+                {
+                  "key": "targetType",
+                  "value": "VENDOR",
+                  "description": "Target entity type: VENDOR, USER, FACILITY"
+                },
+                {
+                  "key": "targetId",
+                  "value": "{{vendorId}}",
+                  "description": "ID or UUID of target"
+                },
+                {
+                  "key": "reason",
+                  "value": "Suspicious activity pattern and fake listing complaints",
+                  "description": "Investigation reason"
+                }
+              ]
+            },
+            "description": "Logs an internal fraud alert against a suspicious account, booking, or facility."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200 || pm.response.code === 201) {\n    const res = pm.response.json();\n    if (res.data && res.data.id) {\n        pm.collectionVariables.set('fraudReportId', res.data.id);\n    }\n}",
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "16. Super Admin Help Center",
+      "item": [
+        {
+          "name": "List Support Messages",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/super-admin/help/messages?limit=20&page=0&status=NEW&sort=created_at&order=desc",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "super-admin",
+                "help",
+                "messages"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "20",
+                  "description": "Items per page"
+                },
+                {
+                  "key": "page",
+                  "value": "0",
+                  "description": "Page number"
+                },
+                {
+                  "key": "status",
+                  "value": "NEW",
+                  "description": "Filter by status: NEW or READ"
+                },
+                {
+                  "key": "sort",
+                  "value": "created_at",
+                  "description": "Sort column"
+                },
+                {
+                  "key": "order",
+                  "value": "desc",
+                  "description": "Sort order: asc or desc"
+                }
+              ]
+            },
+            "description": "Lists inbound Help Center support tickets submitted by customers."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {\n    const res = pm.response.json();\n    const items = res.data && (res.data.content || res.data.items || res.data);\n    if (Array.isArray(items) && items.length > 0) {\n        pm.collectionVariables.set('messageId', items[0].id);\n    }\n}",
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Support Message by ID",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/super-admin/help/messages/:messageId",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "super-admin",
+                "help",
+                "messages",
+                ":messageId"
+              ],
+              "variable": [
+                {
+                  "key": "messageId",
+                  "value": "{{messageId}}",
+                  "description": "Help message ID"
+                }
+              ]
+            },
+            "description": "Inspects inquiry details and automatically transitions status from NEW to READ."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete Support Message",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/super-admin/help/messages/:messageId",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "super-admin",
+                "help",
+                "messages",
+                ":messageId"
+              ],
+              "variable": [
+                {
+                  "key": "messageId",
+                  "value": "{{messageId}}",
+                  "description": "Help message ID"
+                }
+              ]
+            },
+            "description": "Soft deletes a customer inquiry from the Help Center queue."
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is 200 or 201\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
+                  "});",
+                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
+                  "    const b = pm.response.json();",
+                  "    pm.test(\"Response has success flag\", function () {",
+                  "        pm.expect(b).to.have.property(\"success\");",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -66,26 +66,20 @@ func (h *Handler) Register(mux *http.ServeMux) {
 
 	auth := middleware.RequireAuth(h.signer)
 	admin := func(fn http.HandlerFunc) http.Handler {
-		return middleware.Chain(fn, auth, middleware.RequireRole(domain.RoleAdmin))
+		return middleware.Chain(fn, auth, middleware.RequireRole(domain.RoleAdmin, domain.RoleSuperAdmin))
 	}
 
 	// User Feedback Submission (Authenticated)
-	mux.Handle("POST /api/feedback", auth(http.HandlerFunc(h.submit)))
 	mux.Handle("POST /api/v1/feedback", auth(http.HandlerFunc(h.submit)))
 	mux.Handle("GET /api/v1/feedback/my-feedback", auth(http.HandlerFunc(h.listMine)))
 
-	// Admin Feedback Management (ROLE_ADMIN only)
-	mux.Handle("GET /api/admin/feedback", admin(h.listAll))
-	mux.Handle("GET /api/v1/admin/feedback", admin(h.listAll))
-
-	mux.Handle("GET /api/admin/feedback/summary", admin(h.summary))
-	mux.Handle("GET /api/v1/admin/feedback/summary", admin(h.summary))
-
-	mux.Handle("GET /api/admin/feedback/{id}", admin(h.getByID))
-	mux.Handle("GET /api/v1/admin/feedback/{id}", admin(h.getByID))
-
-	mux.Handle("PUT /api/admin/feedback/{id}", admin(h.update))
-	mux.Handle("PUT /api/v1/admin/feedback/{id}", admin(h.update))
+	// Admin Feedback Management (ROLE_ADMIN / ROLE_SUPER_ADMIN)
+	for _, prefix := range []string{"/api", "/api/v1"} {
+		mux.Handle("GET "+prefix+"/admin/feedback", admin(h.listAll))
+		mux.Handle("GET "+prefix+"/admin/feedback/summary", admin(h.summary))
+		mux.Handle("GET "+prefix+"/admin/feedback/{id}", admin(h.getByID))
+		mux.Handle("PUT "+prefix+"/admin/feedback/{id}", admin(h.update))
+	}
 }
 
 // submit processes user feedback submissions (supports both JSON and multipart form-data).
@@ -109,9 +103,12 @@ func (h *Handler) submit(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if v := strings.TrimSpace(r.FormValue("rating")); v != "" {
-			if n, err := strconv.Atoi(v); err == nil {
-				req.Rating = &n
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				response.Error(w, http.StatusBadRequest, "Rating must be a whole number", "VALIDATION_ERROR")
+				return
 			}
+			req.Rating = &n
 		}
 
 		feedbackText := strings.TrimSpace(r.FormValue("feedback"))
@@ -143,8 +140,19 @@ func (h *Handler) submit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Validate payload & duplicate-submission eligibility BEFORE uploading any file
+	// so invalid/409 requests never leave orphaned attachments in storage.
+	if err := h.svc.ValidateSubmit(r.Context(), userID, req); err != nil {
+		fail(w, err)
+		return
+	}
+
 	var attachmentURL *string
-	if attachment != nil && h.store != nil {
+	if attachment != nil {
+		if h.store == nil {
+			response.Error(w, http.StatusServiceUnavailable, "File storage is unavailable", "STORAGE_UNAVAILABLE")
+			return
+		}
 		url, err := h.saveAttachment(r.Context(), attachment)
 		if err != nil {
 			response.Error(w, http.StatusBadRequest, err.Error(), "VALIDATION_ERROR")
@@ -155,6 +163,9 @@ func (h *Handler) submit(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.svc.Submit(r.Context(), userID, req, attachmentURL)
 	if err != nil {
+		if attachmentURL != nil && h.store != nil {
+			_ = h.store.Delete(r.Context(), *attachmentURL)
+		}
 		fail(w, err)
 		return
 	}

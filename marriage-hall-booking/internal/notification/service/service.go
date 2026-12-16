@@ -287,10 +287,9 @@ func (s *Service) NotifySuperAdmins(ctx context.Context, e Event) error {
 				continue
 			}
 			subject := e.Subject
-			subjectID := e.SubjectID
-			if len(superAdmins) > 1 {
-				subjectID = fmt.Sprintf("%s:%d", e.SubjectID, sa.ID)
-			}
+			// Always suffix by super-admin id so adding a second super admin later
+			// never alters the idempotency key for existing super admins.
+			subjectID := fmt.Sprintf("%s:%d", e.SubjectID, sa.ID)
 			if err := s.repo.Enqueue(ctx, repository.Notification{
 				RecipientRole: "SUPER_ADMIN",
 				RecipientID:   &uid,
@@ -345,6 +344,12 @@ func (s *Service) Ack(ctx context.Context, bookingID string, ownerID int64) (int
 	return s.repo.Ack(ctx, bookingID, ownerID)
 }
 
+// AckDecided stops the OWNER and ADMIN retries for a booking the venue has
+// confirmed or rejected - the decision is the acknowledgement.
+func (s *Service) AckDecided(ctx context.Context, bookingID string) (int64, error) {
+	return s.repo.AckDecided(ctx, bookingID)
+}
+
 // AckAdmin is ops confirming the same, for the admin copy only. Caller must
 // already have checked ROLE_ADMIN.
 func (s *Service) AckAdmin(ctx context.Context, bookingID string) (int64, error) {
@@ -386,10 +391,17 @@ func (s *Service) DeclineByToken(ctx context.Context, token string) (bookingID, 
 	return bookingID, role, nil
 }
 
+func shouldFinishAfterSend(role string, attemptsBeforeClaim, maxAttempts int) bool {
+	if !chased(role) {
+		return true
+	}
+	return maxAttempts > 0 && attemptsBeforeClaim+1 >= maxAttempts
+}
+
 // Dispatch sends one batch of due notifications. Called on a ticker; returns
 // how many it attempted so the caller can log only when there was work.
 func (s *Service) Dispatch(ctx context.Context) (int, error) {
-	due, err := s.repo.ClaimDue(ctx, s.BatchSize, s.RetryEvery)
+	due, err := s.repo.ClaimDue(ctx, s.BatchSize, s.MaxAttempts, s.RetryEvery)
 	if err != nil || len(due) == 0 {
 		return 0, err
 	}
@@ -419,14 +431,15 @@ func (s *Service) Dispatch(ctx context.Context) (int, error) {
 			}
 			continue
 		}
-		// A customer notice is done once delivered; owner and admin keep their
-		// retry schedule until acknowledged - that is the "chase" behaviour.
-		done := !chased(n.RecipientRole)
+		// Customer notices complete after first delivery. Owner/admin chase
+		// notices keep retrying until acknowledged OR MaxAttempts is reached,
+		// preventing an infinite retry loop when nobody clicks ack.
+		done := shouldFinishAfterSend(n.RecipientRole, n.Attempts, s.MaxAttempts)
 		if err := s.repo.MarkSent(ctx, n.ID, done); err != nil {
 			logger.Error("notify: mark sent", logger.Err(err))
 		}
 		logger.Info("notify: sent", "channel", n.Channel, "to", n.Destination,
-			"role", n.RecipientRole, "bookingId", n.BookingID, "attempt", n.Attempts)
+			"role", n.RecipientRole, "bookingId", n.BookingID, "attempt", n.Attempts+1, "terminal", done)
 	}
 	return len(due), nil
 }
@@ -796,8 +809,8 @@ func (s *Service) AnnounceFacilityCoupon(ctx context.Context, facilityID, coupon
 // Feed, UnreadCount, MarkRead and MarkAllRead are thin passthroughs: the feed
 // is a read of rows this package already owns, and there is nothing to decide
 // between the handler and the query.
-func (s *Service) Feed(ctx context.Context, userID int64, unreadOnly bool, before *time.Time, limit int) ([]repository.FeedItem, error) {
-	return s.repo.Feed(ctx, userID, unreadOnly, before, limit)
+func (s *Service) Feed(ctx context.Context, userID int64, unreadOnly bool, before *time.Time, beforeID *string, limit int) ([]repository.FeedItem, error) {
+	return s.repo.Feed(ctx, userID, unreadOnly, before, beforeID, limit)
 }
 
 func (s *Service) UnreadCount(ctx context.Context, userID int64) (int, error) {

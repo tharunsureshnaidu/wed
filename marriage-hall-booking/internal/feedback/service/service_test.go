@@ -3,13 +3,16 @@ package service_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	feedbackdomain "github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/feedback/domain"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/feedback/dto"
 	feedbackrepo "github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/feedback/repository"
 	feedbackservice "github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/feedback/service"
+	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/apperr"
 )
 
 // --------------------------------------------------------------------------
@@ -354,5 +357,34 @@ func TestGetByID_NotFound(t *testing.T) {
 	_, err := svc.GetByID(context.Background(), "00000000-0000-0000-0000-000000000000")
 	if err == nil {
 		t.Fatal("expected not-found error")
+	}
+	var ae *apperr.Error
+	if !errors.As(err, &ae) || ae.Code != "NOT_FOUND" {
+		t.Fatalf("expected NOT_FOUND code (not swapped message), got %#v", ae)
+	}
+}
+
+func TestFeedbackApperrOrderRuneClampAndBlankStatus(t *testing.T) {
+	svc := newService(&mockRepo{})
+	longVer := strings.Repeat("🔥", 55)
+	msg := "Great app"
+	res, err := svc.Submit(context.Background(), 10, dto.CreateFeedbackRequest{
+		Message:    &msg,
+		AppVersion: &longVer,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Submit failed: %v", err)
+	}
+	if res.AppVersion == nil || !utf8.ValidString(*res.AppVersion) || len([]rune(*res.AppVersion)) != 50 {
+		t.Fatalf("expected valid UTF-8 50-rune appVersion, got %v", res.AppVersion)
+	}
+
+	blank := "   "
+	_, err = svc.UpdateStatus(context.Background(), "00000000-0000-0000-0000-000000000000", 1, dto.UpdateFeedbackRequest{
+		Status: &blank,
+	})
+	var ae *apperr.Error
+	if !errors.As(err, &ae) || ae.Status != 400 || ae.Code != "VALIDATION_ERROR" {
+		t.Fatalf("expected 400 VALIDATION_ERROR on blank status update, got %#v", err)
 	}
 }

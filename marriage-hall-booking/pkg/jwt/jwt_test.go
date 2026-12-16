@@ -80,3 +80,15 @@ func TestShortSecretRejected(t *testing.T) {
 		t.Fatal("a secret under 32 bytes should be rejected")
 	}
 }
+
+func TestNonHS256AlgHeaderRejected(t *testing.T) {
+	s := newSigner(t, time.Minute)
+	tok, _ := s.Generate("a@b.com", "1", "ROLE_CUSTOMER")
+	parts := strings.Split(tok, ".")
+	noneHdr := enc([]byte(`{"alg":"none","typ":"JWT"}`))
+	body := noneHdr + "." + parts[1]
+	signedWithWrongAlg := body + "." + enc(s.sign(body))
+	if _, err := s.Parse(signedWithWrongAlg); err == nil {
+		t.Fatal("token with alg=none must be rejected")
+	}
+}

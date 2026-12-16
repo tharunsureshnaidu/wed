@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/help/dto"
 	helprepo "github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/help/repository"
 	helpsvc "github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/help/service"
+	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/apperr"
 )
 
 type mockHelpRepo struct {
@@ -114,7 +116,7 @@ func TestSubmit_Success_AutoFetchesUserDetails(t *testing.T) {
 	if res.ID == "" {
 		t.Error("expected non-empty ID")
 	}
-	if res.UserName != "Saif Ali" || res.UserNameSnake != "Saif Ali" {
+	if res.UserName != "Saif Ali" {
 		t.Errorf("expected user name 'Saif Ali', got %q", res.UserName)
 	}
 	if res.UserEmail == nil || *res.UserEmail != "saif@example.com" {
@@ -296,5 +298,27 @@ func TestListAll_FiltersValidation(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected error when from_date is after to_date, got nil")
+	}
+}
+
+func TestHelpErrorOrderAndUserNameClamp(t *testing.T) {
+	longName := strings.Repeat("अ", 110)
+	repo := &mockHelpRepo{
+		userProfile: &helpdomain.UserProfile{ID: 7, Name: longName},
+	}
+	svc := helpsvc.New(repo)
+
+	_, err := svc.Submit(context.Background(), 7, dto.CreateHelpMessageRequest{Message: "   "})
+	var ae *apperr.Error
+	if !errors.As(err, &ae) || ae.Code != "VALIDATION_ERROR" {
+		t.Fatalf("expected VALIDATION_ERROR code (not swapped message), got err=%#v", err)
+	}
+
+	res, err := svc.Submit(context.Background(), 7, dto.CreateHelpMessageRequest{Message: "Hello"})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if len([]rune(res.UserName)) != 100 {
+		t.Fatalf("expected user_name clamped to 100 runes, got %d", len([]rune(res.UserName)))
 	}
 }

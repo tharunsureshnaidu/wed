@@ -105,8 +105,14 @@ func (r *Repo) Dashboard(ctx context.Context, userID int64, lat, lng *float64) (
 		          AND status IN ('PENDING','CONFIRMED') AND check_out >= CURRENT_DATE),
 		       (SELECT count(*) FROM bookings WHERE user_id = $1 AND is_deleted = FALSE AND status = 'COMPLETED'),
 		       (SELECT count(*) FROM bookings WHERE user_id = $1 AND is_deleted = FALSE AND status = 'CANCELLED'),
-		       (SELECT COALESCE(sum(p.amount),0) FROM payments p JOIN bookings b ON b.id = p.booking_id
-		          WHERE b.user_id = $1 AND p.status = 'SUCCESS'),
+		       GREATEST(
+		         (SELECT COALESCE(sum(p.amount),0) FROM payments p JOIN bookings b ON b.id = p.booking_id
+		            WHERE b.user_id = $1 AND p.status IN ('SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'))
+		         - (SELECT COALESCE(sum(rf.amount),0) FROM refunds rf
+		              JOIN payments p2 ON p2.id = rf.payment_id
+		              JOIN bookings b2 ON b2.id = p2.booking_id
+		              WHERE b2.user_id = $1 AND rf.status = 'SUCCESS'),
+		         0),
 		       (SELECT count(*) FROM favourite_facilities WHERE user_profile_id = $1),
 		       (SELECT count(*) FROM reviews WHERE user_id = $1 AND is_deleted = FALSE)`,
 		userID).Scan(&d.Stats.TotalBookings, &d.Stats.UpcomingBookings,
@@ -149,7 +155,8 @@ func (r *Repo) Dashboard(ctx context.Context, userID int64, lat, lng *float64) (
 		       )) ELSE NULL END AS rejection_reason,
 		       f.id::text, f.name, f.city,
 		       (SELECT url FROM facility_images WHERE facility_id = f.id
-		         ORDER BY sort_order LIMIT 1)
+		           AND COALESCE(status, 'READY') <> 'FAILED'
+		         ORDER BY is_cover DESC, sort_order ASC LIMIT 1)
 		  FROM bookings b JOIN facilities f ON f.id = b.target_id
 		 WHERE b.user_id = $1 AND b.is_deleted = FALSE
 		   AND b.status IN ('PENDING', 'CONFIRMED', 'REJECTED')
@@ -229,14 +236,15 @@ func (r *Repo) recommended(ctx context.Context, userID int64, lat, lng *float64,
 		SELECT f.id::text, f.name, f.type, f.city, COALESCE(f.avg_rating,0),
 		       f.base_price_per_day,
 		       (SELECT url FROM facility_images WHERE facility_id = f.id
-		         ORDER BY sort_order LIMIT 1),
+		           AND COALESCE(status, 'READY') <> 'FAILED'
+		         ORDER BY is_cover DESC, sort_order ASC LIMIT 1),
 		       CASE WHEN me.lat IS NOT NULL AND me.lng IS NOT NULL
 		                 AND f.lat IS NOT NULL AND f.lng IS NOT NULL
 		            THEN round((earth_distance(ll_to_earth(f.lat, f.lng),
 		                                       ll_to_earth(me.lat, me.lng)) / 1000.0)::numeric, 2)
 		       END
 		  FROM facilities f CROSS JOIN me
-		 WHERE f.is_deleted = FALSE AND f.status = 'APPROVED'
+		 WHERE `+venuetype.LiveSQL("f")+`
 		   AND f.type = 'MARRIAGE_HALL'
 		 ORDER BY
 		   CASE WHEN me.lat IS NOT NULL AND f.lat IS NOT NULL
