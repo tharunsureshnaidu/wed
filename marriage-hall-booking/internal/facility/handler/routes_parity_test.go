@@ -30,6 +30,7 @@ func TestFacilityUnwiredRoutesNowRegistered(t *testing.T) {
 	}{
 		{"GET", "/api/v1/hotels/my-hotels", "GET /api/v1/hotels/my-hotels"},
 		{"GET", "/api/v1/halls/my-halls", "GET /api/v1/halls/my-halls"},
+		{"PUT", "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000", "PUT /api/v1/facilities/{id}"},
 		{"PUT", "/api/v1/halls/123e4567-e89b-12d3-a456-426614174000", "PUT /api/v1/halls/{id}"},
 		{"DELETE", "/api/v1/hotels/123e4567-e89b-12d3-a456-426614174000", "DELETE /api/v1/hotels/{id}"},
 		{"GET", "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/events", "GET /api/v1/facilities/{id}/events"},

@@ -739,8 +739,8 @@ type CreateInput struct {
 	FloatingCapacity *int
 	MinBookingSize   *int
 
-	HourlyBookingEnabled bool
 	HourlyBookingSet     bool
+	HourlyBookingEnabled bool
 	HourlyPackages       []HourlyPackageInput
 }
 
@@ -865,15 +865,36 @@ func (r *Repo) OwnerOf(ctx context.Context, id string) (int64, error) {
 }
 
 func (r *Repo) Update(ctx context.Context, id string, in CreateInput) error {
-	tag, err := r.db.Exec(ctx,
-		`UPDATE facilities SET name = $2, description = $3, city = $4, full_address = $5,
-		    state = $6, zipcode = $7, country = $8, lat = $9, lng = $10,
-		    star_rating = $11, check_in_time = $12,
-		    check_out_time = $13, capacity_pax = $14, area_sqft = $15, base_price_per_day = $16,
-		    seating_capacity = $17, floating_capacity = $18, min_booking_size = $19,
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	tag, err := tx.Exec(ctx,
+		`UPDATE facilities SET
+		    name = COALESCE(NULLIF($2, ''), name),
+		    description = COALESCE($3, description),
+		    type = COALESCE(NULLIF($4, ''), type),
+		    city = COALESCE($5, city),
+		    full_address = COALESCE($6, full_address),
+		    state = COALESCE($7, state),
+		    zipcode = COALESCE($8, zipcode),
+		    country = COALESCE($9, country),
+		    lat = COALESCE($10, lat),
+		    lng = COALESCE($11, lng),
+		    star_rating = COALESCE($12, star_rating),
+		    check_in_time = COALESCE($13, check_in_time),
+		    check_out_time = COALESCE($14, check_out_time),
+		    capacity_pax = COALESCE($15, capacity_pax),
+		    area_sqft = COALESCE($16, area_sqft),
+		    base_price_per_day = COALESCE($17, base_price_per_day),
+		    seating_capacity = COALESCE($18, seating_capacity),
+		    floating_capacity = COALESCE($19, floating_capacity),
+		    min_booking_size = COALESCE($20, min_booking_size),
 		    updated_at = CURRENT_TIMESTAMP
 		 WHERE id = $1 AND is_deleted = FALSE`,
-		id, in.Name, in.Description, in.City, in.FullAddress, in.State, in.Zipcode, in.Country,
+		id, in.Name, in.Description, in.Type, in.City, in.FullAddress, in.State, in.Zipcode, in.Country,
 		in.Lat, in.Lng,
 		in.StarRating, in.CheckInTime, in.CheckOutTime, in.CapacityPax, in.AreaSqft,
 		in.BasePricePerDay, in.SeatingCapacity, in.FloatingCapacity, in.MinBookingSize)
@@ -883,28 +904,42 @@ func (r *Repo) Update(ctx context.Context, id string, in CreateInput) error {
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	if in.HourlyBookingEnabled {
-		if _, err := r.db.Exec(ctx,
-			`UPDATE facilities SET hourly_booking_enabled = TRUE WHERE id = $1`, id); err != nil {
-			return err
-		}
-		if _, err := r.db.Exec(ctx, `DELETE FROM hotel_hourly_packages WHERE facility_id = $1`, id); err != nil {
-			return err
-		}
-		for _, pkg := range in.HourlyPackages {
-			if _, err := r.db.Exec(ctx,
-				`INSERT INTO hotel_hourly_packages (facility_id, hours, price)
-				 VALUES ($1, $2, $3)`, id, pkg.Hours, pkg.Price); err != nil {
-				return err
-			}
-		}
-	} else if in.HourlyBookingSet {
-		if _, err := r.db.Exec(ctx,
+
+	if (in.Type != "" && in.Type != venuetype.Hotel) || (in.HourlyBookingSet && !in.HourlyBookingEnabled) {
+		if _, err := tx.Exec(ctx,
 			`UPDATE facilities SET hourly_booking_enabled = FALSE WHERE id = $1`, id); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `DELETE FROM hotel_hourly_packages WHERE facility_id = $1`, id); err != nil {
+			return err
+		}
+	} else if in.HourlyBookingEnabled {
+		if _, err := tx.Exec(ctx,
+			`UPDATE facilities SET hourly_booking_enabled = TRUE WHERE id = $1`, id); err != nil {
+			return err
+		}
+		keepHours := make([]int32, len(in.HourlyPackages))
+		for i, pkg := range in.HourlyPackages {
+			keepHours[i] = int32(pkg.Hours)
+		}
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM hotel_hourly_packages WHERE facility_id = $1 AND NOT (hours = ANY($2::int[]))`,
+			id, keepHours); err != nil {
+			return err
+		}
+		for _, pkg := range in.HourlyPackages {
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO hotel_hourly_packages (facility_id, hours, price)
+				 VALUES ($1, $2, $3)
+				 ON CONFLICT (facility_id, hours) DO UPDATE
+				 SET price = EXCLUDED.price, updated_at = CURRENT_TIMESTAMP`,
+				id, pkg.Hours, pkg.Price); err != nil {
+				return err
+			}
+		}
 	}
-	return nil
+
+	return tx.Commit(ctx)
 }
 
 func (r *Repo) SoftDelete(ctx context.Context, id string) error {
@@ -1121,6 +1156,55 @@ func (r *Repo) RemoveAmenity(ctx context.Context, facilityID, amenityID string) 
 		`DELETE FROM facility_amenities WHERE facility_id = $1 AND amenity_id = $2`,
 		facilityID, amenityID)
 	return err
+}
+
+// SetAmenities replaces a facility's amenity list inside a single transaction.
+func (r *Repo) SetAmenities(ctx context.Context, facilityID string, amenityIDs []string) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM facility_amenities WHERE facility_id = $1`, facilityID); err != nil {
+		return err
+	}
+	for _, aid := range amenityIDs {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO facility_amenities (facility_id, amenity_id) VALUES ($1, $2)
+			 ON CONFLICT DO NOTHING`, facilityID, aid); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+type ImageInput struct {
+	URL     string
+	IsCover bool
+}
+
+// ReplaceImages replaces a facility's URL-based image gallery inside one transaction.
+func (r *Repo) ReplaceImages(ctx context.Context, facilityID string, imgs []ImageInput) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM facility_images WHERE facility_id = $1`, facilityID); err != nil {
+		return err
+	}
+	for i, img := range imgs {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO facility_images (facility_id, url, is_cover, sort_order, status)
+			 VALUES ($1, $2, $3, $4, 'READY')`, facilityID, img.URL, img.IsCover, i); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 // ByIDs loads several facilities in one round trip, each with its amenities and
