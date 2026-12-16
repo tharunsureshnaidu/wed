@@ -128,6 +128,18 @@ func (m *mockRepo) Deactivate(ctx context.Context, id int64, updatedBy *int64) (
 	}
 	for i, p := range m.policies {
 		if p.ID == id {
+			if p.Status == "ACTIVE" {
+				otherActive := false
+				for _, o := range m.policies {
+					if o.ID != id && o.Status == "ACTIVE" {
+						otherActive = true
+						break
+					}
+				}
+				if !otherActive {
+					return nil, repository.ErrNoActivePolicy
+				}
+			}
 			m.policies[i].Status = "INACTIVE"
 			m.policies[i].UpdatedBy = updatedBy
 			m.policies[i].UpdatedAt = time.Now()
@@ -261,4 +273,49 @@ func TestActivate_EnsuresSingleActive(t *testing.T) {
 	if err != nil || active.ID != p2.ID {
 		t.Fatalf("expected active policy to be p2, got %v, err=%v", active, err)
 	}
+}
+
+func TestPrivacyPolicySanitizesXSSAndProtectsLastActive(t *testing.T) {
+	repo := newMockRepo()
+	svc := service.New(repo, nil)
+
+	p, err := svc.Create(context.Background(), service.CreateRequest{
+		Title:   "Policy XSS",
+		Content: `<p>Terms</p><script>alert(1)</script><img/src=x/onerror=alert(2)><a href="&#106;avascript:alert(3)">click</a>`,
+		Version: "3.0",
+	}, nil)
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	if strings.Contains(p.Content, "<script") || strings.Contains(p.Content, "onerror") || strings.Contains(p.Content, "javascript:") {
+		t.Fatalf("expected XSS payloads to be stripped from privacy policy content, got %q", p.Content)
+	}
+	if !strings.Contains(p.Content, "<p>Terms</p>") || !strings.Contains(p.Content, `href="#"`) {
+		t.Fatalf("expected safe HTML structure and neutralized href, got %q", p.Content)
+	}
+
+	if _, err := svc.Activate(context.Background(), p.ID, nil); err != nil {
+		t.Fatalf("Activate failed: %v", err)
+	}
+	_, err = svc.Deactivate(context.Background(), p.ID, nil)
+	ae, ok := err.(*apperr.Error)
+	if !ok || ae.Status != 409 || ae.Code != "LAST_ACTIVE_POLICY" {
+		t.Fatalf("expected 409 LAST_ACTIVE_POLICY when deactivating sole active policy, got %#v", err)
+	}
+
+	repoErr := newMockRepo()
+	svcErr := service.New(&conflictUpdateRepo{mockRepo: repoErr}, nil)
+	_, err = svcErr.Update(context.Background(), 1, service.UpdateRequest{Title: "T", Content: "<p>c</p>", Version: "1.0"}, nil)
+	ae2, ok := err.(*apperr.Error)
+	if !ok || ae2.Status != 409 || ae2.Code != "VERSION_EXISTS" {
+		t.Fatalf("expected 409 VERSION_EXISTS on concurrent duplicate version, got %#v", err)
+	}
+}
+
+type conflictUpdateRepo struct {
+	*mockRepo
+}
+
+func (c *conflictUpdateRepo) Update(context.Context, int64, string, string, string, *int64) (*repository.PrivacyPolicy, error) {
+	return nil, repository.ErrVersionConflict
 }

@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -71,6 +73,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	if req.BookingID != nil && !httpx.ValidUUID(*req.BookingID) {
 		e = append(e, "bookingId must be a valid id")
 	}
+	validateReviewTitle(req.Title, &e)
 	if len(e) > 0 {
 		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
 		return
@@ -249,6 +252,19 @@ func (h *Handler) summary(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, err)
 		return
 	}
+	var manualRating bool
+	var manualAvg float64
+	var manualCount int64
+	if err := h.db.QueryRow(r.Context(),
+		`SELECT rating_is_manual, COALESCE(avg_rating, 0), COALESCE(review_count, 0)
+		   FROM facilities WHERE id = $1 AND is_deleted = FALSE`, facilityID).
+		Scan(&manualRating, &manualAvg, &manualCount); err == nil && manualRating {
+		s.AvgRating = manualAvg
+		s.Total = manualCount
+	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		httpx.Fail(w, err)
+		return
+	}
 	s.AverageRating = s.AvgRating
 	s.StarCounts = map[string]int64{
 		"5": s.Five, "4": s.Four, "3": s.Three, "2": s.Two, "1": s.One,
@@ -263,7 +279,7 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID, _ := middleware.UserID(r.Context())
-	isAdmin := middleware.HasRole(r.Context(), domain.RoleAdmin)
+	isAdmin := middleware.HasRole(r.Context(), domain.RoleAdmin) || middleware.HasRole(r.Context(), domain.RoleSuperAdmin)
 
 	tx, err := h.db.Begin(r.Context())
 	if err != nil {
@@ -296,4 +312,10 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.OK(w, "Review deleted successfully", nil)
+}
+
+func validateReviewTitle(title *string, e *validate.Errors) {
+	if title != nil && utf8.RuneCountInString(strings.TrimSpace(*title)) > 200 {
+		*e = append(*e, "title must be at most 200 characters")
+	}
 }

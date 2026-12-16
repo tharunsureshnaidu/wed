@@ -12,8 +12,8 @@ import (
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/auth/domain"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/facility/repository"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/facility/service"
-	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/eventtypes"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/events"
+	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/eventtypes"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/geo"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/httpx"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/jwt"
@@ -411,15 +411,26 @@ func (req *facilityReq) validateCommonFields() validate.Errors {
 	return e
 }
 
-func (h *Handler) saveUploadedImages(ctx context.Context, f *repository.Facility, uploads []*multipart.FileHeader, startIndex int, setFirstCover bool) bool {
+func (req *facilityReq) validateJSONImages(e *validate.Errors) []imageInput {
+	jsonImages := req.extractImageInputs()
+	for _, img := range jsonImages {
+		u := img.URL
+		e.MaxLength("imageUrl", &u, 500)
+		e.URL("imageUrl", &u)
+	}
+	return jsonImages
+}
+
+func (h *Handler) saveUploadedImages(ctx context.Context, f *repository.Facility, uploads []*multipart.FileHeader, startIndex int, setFirstCover bool) (bool, int) {
 	if len(uploads) == 0 {
-		return false
+		return false, 0
 	}
 	var vendorID string
 	if f.VendorID != nil {
 		vendorID = *f.VendorID
 	}
 	hasCover := false
+	saved := 0
 	var failed []string
 	for i, fh := range uploads {
 		url, err := h.saveUpload(ctx, fh, storage.Image, f.ID, vendorID)
@@ -437,14 +448,16 @@ func (h *Handler) saveUploadedImages(ctx context.Context, f *repository.Facility
 			failed = append(failed, fh.Filename+": could not be recorded")
 			continue
 		}
+		saved++
 	}
 	if len(failed) > 0 {
 		logger.Warn("facility: some upload images rejected", "facilityId", f.ID, "errors", strings.Join(failed, "; "))
 	}
-	return hasCover
+	return hasCover, saved
 }
 
-func (h *Handler) saveJSONImages(ctx context.Context, facilityID string, jsonImages []imageInput, startIndex int, hasUploadCover bool) {
+func (h *Handler) saveJSONImages(ctx context.Context, facilityID string, jsonImages []imageInput, startIndex int, hasUploadCover bool) int {
+	saved := 0
 	for i, img := range jsonImages {
 		isCover := img.IsCover && !hasUploadCover
 		if !hasUploadCover && i == 0 {
@@ -455,8 +468,11 @@ func (h *Handler) saveJSONImages(ctx context.Context, facilityID string, jsonIma
 			`INSERT INTO facility_images (facility_id, url, is_cover, sort_order, status)
 			 VALUES ($1,$2,$3,$4,'READY')`, facilityID, img.URL, isCover, startIndex+i); err != nil {
 			logger.Error("facility: could not record image url", "facilityId", facilityID, "url", img.URL, logger.Err(err))
+		} else {
+			saved++
 		}
 	}
+	return saved
 }
 
 func (h *Handler) createHall(w http.ResponseWriter, r *http.Request) {
@@ -495,8 +511,8 @@ func (h *Handler) createWithType(w http.ResponseWriter, r *http.Request, forcedT
 	eventCodes, eventsProvided, eventErrs := req.resolveEvents()
 	e = append(e, eventErrs...)
 
-	// Minimum 1 image is strictly required for Super Admin and Vendor
-	jsonImages := req.extractImageInputs()
+	// Minimum 1 image is strictly required and every JSON image URL must be valid http(s) <= 500 chars.
+	jsonImages := req.validateJSONImages(&e)
 	if len(uploads) == 0 && len(jsonImages) == 0 {
 		e = append(e, "At least one image is required")
 	}
@@ -511,7 +527,7 @@ func (h *Handler) createWithType(w http.ResponseWriter, r *http.Request, forcedT
 	// Java's assertIsVendor - an admin-created listing belongs to no vendor.
 	// Java's message names POST /api/v1/vendors, which exists in neither
 	// codebase; the business is created with PUT /api/v1/vendors/me.
-	if !middleware.HasRole(r.Context(), "ROLE_ADMIN") {
+	if !isAdminOrSuper(r.Context()) {
 		// A listing carries a contact real customers will use, so the vendor
 		// confirms theirs before publishing one. This is the only thing
 		// verification gates - a customer never has to verify to browse or
@@ -583,9 +599,15 @@ func (h *Handler) createWithType(w http.ResponseWriter, r *http.Request, forcedT
 	// orphaned upload behind. A file that fails to save is reported but does
 	// not undo the listing - re-uploading one photo is easier than re-entering
 	// the whole venue.
-	hasUploadCover := h.saveUploadedImages(r.Context(), f, uploads, 0, true)
+	hasUploadCover, savedUploads := h.saveUploadedImages(r.Context(), f, uploads, 0, true)
+	savedJSON := 0
 	if len(jsonImages) > 0 {
-		h.saveJSONImages(r.Context(), f.ID, jsonImages, len(uploads), hasUploadCover)
+		savedJSON = h.saveJSONImages(r.Context(), f.ID, jsonImages, len(uploads), hasUploadCover)
+	}
+	if savedUploads+savedJSON == 0 && (len(uploads) > 0 || len(jsonImages) > 0) {
+		_ = h.repo.SoftDelete(r.Context(), f.ID)
+		response.Error(w, http.StatusBadRequest, "At least one valid image upload is required", "INVALID_FILE")
+		return
 	}
 
 	if reloaded, err := h.repo.Get(r.Context(), f.ID); err == nil {
@@ -621,7 +643,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	// A venue the list would hide is hidden here too, except from its owner
 	// and admins. 404, not 403: a rejected listing is simply not there.
 	userID, _ := middleware.UserID(r.Context())
-	if !venuetype.Live(f.Status) && f.OwnerID != userID && !middleware.HasRole(r.Context(), domain.RoleAdmin) {
+	if !venuetype.Live(f.Status) && f.OwnerID != userID && !isAdminOrSuper(r.Context()) {
 		response.Error(w, http.StatusNotFound, "Facility not found", "FACILITY_NOT_FOUND")
 		return
 	}
@@ -656,15 +678,16 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	var e validate.Errors
 	req.Name = strings.TrimSpace(req.Name)
 	req.Type = strings.ToUpper(strings.TrimSpace(req.Type))
-	if req.Type == "" {
-		req.Type = existing.Type
-	} else if !venuetype.Valid(req.Type) {
+	if req.Type != "" && !venuetype.Valid(req.Type) {
 		e = append(e, "Type must be HOTEL or HALL")
 	}
+	// Never trust caller-supplied type during update to bypass hall hourly guard.
+	req.Type = existing.Type
 
 	e = append(e, req.validateCommonFields()...)
 	eventCodes, eventsProvided, eventErrs := req.resolveEvents()
 	e = append(e, eventErrs...)
+	jsonImages := req.validateJSONImages(&e)
 	if len(e) > 0 {
 		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
 		return
@@ -712,7 +735,6 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	jsonImages := req.extractImageInputs()
 	if len(jsonImages) > 0 {
 		repoImages := make([]repository.ImageInput, len(jsonImages))
 		for i, img := range jsonImages {

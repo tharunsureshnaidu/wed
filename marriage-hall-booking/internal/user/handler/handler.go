@@ -169,6 +169,15 @@ func (h *Handler) uploadAvatar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	userID, _ := middleware.UserID(r.Context())
+	var oldAvatarURL *string
+	if cur, getErr := h.repo.Get(r.Context(), userID); getErr == nil && cur != nil {
+		oldAvatarURL = cur.AvatarURL
+	} else if errors.Is(getErr, repository.ErrNotFound) {
+		response.Error(w, http.StatusNotFound, "Profile not found", "PROFILE_NOT_FOUND")
+		return
+	}
+
 	res, err := h.store.Put(r.Context(), storage.Upload{
 		Kind: storage.Image, Body: file, Size: fh.Size,
 		ContentType: ct, Ext: ext,
@@ -178,7 +187,6 @@ func (h *Handler) uploadAvatar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userID, _ := middleware.UserID(r.Context())
 	if err := h.repo.UpdateAvatar(r.Context(), userID, &res.URL); err != nil {
 		_ = h.store.Delete(r.Context(), res.URL)
 		if errors.Is(err, repository.ErrNotFound) {
@@ -187,6 +195,9 @@ func (h *Handler) uploadAvatar(w http.ResponseWriter, r *http.Request) {
 		}
 		httpx.Fail(w, err)
 		return
+	}
+	if oldAvatarURL != nil && *oldAvatarURL != "" && *oldAvatarURL != res.URL {
+		_ = h.store.Delete(r.Context(), *oldAvatarURL)
 	}
 	p, err := h.repo.Get(r.Context(), userID)
 	if err != nil {
@@ -338,6 +349,10 @@ func (h *Handler) addFavourite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.repo.AddFavourite(r.Context(), userID, id); err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			response.Error(w, http.StatusNotFound, "Facility not found", "FACILITY_NOT_FOUND")
+			return
+		}
 		httpx.Fail(w, err)
 		return
 	}

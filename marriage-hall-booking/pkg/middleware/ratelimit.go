@@ -1,14 +1,15 @@
 package middleware
 
 import (
-	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/httpx"
 	"net/http"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/httpx"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/logger"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/response"
 )
@@ -19,41 +20,42 @@ type bucket struct {
 	window time.Duration
 }
 
-// Limits from the original specification, per client IP.
-var buckets = []struct {
-	path string
-	bucket
-}{
-	{"/api/v1/auth/register", bucket{"register", 5, time.Hour}},
-	{"/api/v1/auth/login", bucket{"login", 10, 15 * time.Minute}},
-	{"/api/v1/auth/otp/resend", bucket{"otp_resend", 3, 15 * time.Minute}},
-	{"/api/v1/auth/forgot-password", bucket{"forgot_password", 3, time.Hour}},
-	{"/api/v1/contact-us", bucket{"contact_us", 10, time.Hour}},
+// Limits from the original specification, per client IP. Exact/normalized route
+// entries prevent /register from swallowing /register/verify-email and /verify-phone.
+var exactBuckets = map[string]bucket{
+	"/api/v1/auth/register":        {"register", 5, time.Hour},
+	"/api/v1/auth/register/vendor": {"register", 5, time.Hour},
+	"/api/v1/auth/login":           {"login", 10, 15 * time.Minute},
+	"/api/v1/auth/otp/resend":      {"otp_resend", 3, 15 * time.Minute},
+	"/api/v1/auth/forgot-password": {"forgot_password", 3, time.Hour},
+	"/api/v1/contact-us":           {"contact_us", 10, time.Hour},
+	"/api/contact-us":              {"contact_us", 10, time.Hour},
 }
 
 var global = bucket{"global", 100, time.Minute}
 
-// RateLimitDisabled turns the limiter off entirely. Only for running the full
-// API collection against a local server, where 124 requests in a few seconds
-// legitimately exceeds the global 100/min budget. Set RATE_LIMIT_DISABLED=true.
-var RateLimitDisabled = os.Getenv("RATE_LIMIT_DISABLED") == "true"
+// RateLimitDisabled allows tests or explicit callers to disable rate limiting;
+// env RATE_LIMIT_DISABLED is read at RateLimit(rdb) invocation time so .env values work.
+var RateLimitDisabled bool
+
+func matchRateBucket(rawPath string) bucket {
+	cleaned := strings.TrimSuffix(path.Clean("/"+strings.TrimSpace(rawPath)), "/")
+	if b, ok := exactBuckets[cleaned]; ok {
+		return b
+	}
+	return global
+}
 
 // RateLimit counts requests per IP in Redis. If Redis is unreachable the request
 // is allowed through: an outage should degrade the limiter, not the whole API.
 func RateLimit(rdb *redis.Client) func(http.Handler) http.Handler {
-	if RateLimitDisabled {
+	if RateLimitDisabled || strings.EqualFold(strings.TrimSpace(os.Getenv("RATE_LIMIT_DISABLED")), "true") {
 		logger.Warn("rate limiting is OFF (RATE_LIMIT_DISABLED=true) - do not use in production")
 		return func(next http.Handler) http.Handler { return next }
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			b := global
-			for _, candidate := range buckets {
-				if strings.HasPrefix(r.URL.Path, candidate.path) {
-					b = candidate.bucket
-					break
-				}
-			}
+			b := matchRateBucket(r.URL.Path)
 
 			key := "rate_limit:" + b.prefix + ":" + clientIP(r)
 			ctx := r.Context()

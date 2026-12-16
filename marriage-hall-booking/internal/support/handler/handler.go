@@ -35,7 +35,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	admin := func(fn http.HandlerFunc) http.Handler {
 		return middleware.Chain(fn,
 			middleware.RequireAuth(h.signer),
-			middleware.RequireRole(domain.RoleAdmin))
+			middleware.RequireRole(domain.RoleAdmin, domain.RoleSuperAdmin))
 	}
 
 	mux.HandleFunc("GET /api/v1/support", h.get)
@@ -171,6 +171,28 @@ func validPhoneDisplay(v string) bool {
 	return digits >= 7 && digits <= 15
 }
 
+func (h *Handler) checkEmailPhoneNotBothBlank(r *http.Request, fields map[string]string) string {
+	email, emailSent := fields["support.email"]
+	phone, phoneSent := fields["support.phone"]
+	clearingEmail := emailSent && strings.TrimSpace(email) == ""
+	clearingPhone := phoneSent && strings.TrimSpace(phone) == ""
+	if !clearingEmail && !clearingPhone {
+		return ""
+	}
+	if !emailSent && h.db != nil {
+		_ = h.db.QueryRow(r.Context(),
+			`SELECT COALESCE(value,'') FROM app_settings WHERE key = 'support.email'`).Scan(&email)
+	}
+	if !phoneSent && h.db != nil {
+		_ = h.db.QueryRow(r.Context(),
+			`SELECT COALESCE(value,'') FROM app_settings WHERE key = 'support.phone'`).Scan(&phone)
+	}
+	if strings.TrimSpace(email) == "" && strings.TrimSpace(phone) == "" {
+		return "Support email and phone cannot both be empty"
+	}
+	return ""
+}
+
 func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	var req supportReq
 	if !httpx.Decode(w, r, &req) {
@@ -198,18 +220,10 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		e = append(e, "Support WhatsApp number must be 7-15 digits, optionally with +, spaces or dashes")
 	}
 	// The helpline email and phone are what a stuck customer falls back on, so
-	// they cannot both be blanked at once.
-	if v, ok := fields["support.email"]; ok && v == "" {
-		var phone string
-		if p, sent := fields["support.phone"]; sent {
-			phone = p
-		} else {
-			_ = h.db.QueryRow(r.Context(),
-				`SELECT COALESCE(value,'') FROM app_settings WHERE key = 'support.phone'`).Scan(&phone)
-		}
-		if strings.TrimSpace(phone) == "" {
-			e = append(e, "Support email and phone cannot both be empty")
-		}
+	// they cannot both be blanked at once (checked symmetrically regardless of
+	// which field is cleared first).
+	if msg := h.checkEmailPhoneNotBothBlank(r, fields); msg != "" {
+		e = append(e, msg)
 	}
 	for _, v := range fields {
 		if len(v) > 255 {

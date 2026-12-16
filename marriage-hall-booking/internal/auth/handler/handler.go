@@ -268,7 +268,7 @@ func (h *Handler) resendOtp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	otpType := domain.OtpType(req.OtpType)
-	if !otpType.Valid() {
+	if !otpType.Valid() || otpType == domain.OtpPasswordReset {
 		response.Error(w, http.StatusBadRequest, "Invalid OTP type", "VALIDATION_ERROR")
 		return
 	}

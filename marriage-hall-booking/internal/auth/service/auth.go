@@ -241,6 +241,15 @@ func (s *AuthService) createAccount(ctx context.Context, in RegisterInput, ip, r
 
 	id, err := s.repo.CreateUser(ctx, u, role)
 	if err != nil {
+		if errors.Is(err, repository.ErrDuplicateEmail) {
+			return nil, apperr.Conflict("EMAIL_EXISTS", "Email already exists")
+		}
+		if errors.Is(err, repository.ErrDuplicatePhone) {
+			return nil, apperr.Conflict("PHONE_EXISTS", "Phone number already exists")
+		}
+		if errors.Is(err, repository.ErrDuplicateUser) {
+			return nil, apperr.Conflict("ACCOUNT_EXISTS", "An account with these details already exists")
+		}
 		return nil, err
 	}
 	u.ID = id
@@ -342,6 +351,11 @@ func (s *AuthService) LoginWithGoogle(ctx context.Context, idToken, ip, device s
 		logger.Warn("google id token verification failed", logger.Err(err))
 		return nil, apperr.Unauthorized("INVALID_CREDENTIALS", "Google authentication failed. Please try again.")
 	}
+	claims.Subject = strings.TrimSpace(claims.Subject)
+	claims.Email = strings.ToLower(strings.TrimSpace(claims.Email))
+	if claims.Subject == "" {
+		return nil, apperr.BadRequest("INVALID_TOKEN", "Google profile did not contain a valid subject")
+	}
 	if claims.Email == "" {
 		return nil, apperr.BadRequest("INVALID_TOKEN", "Google profile did not contain an email address")
 	}
@@ -350,12 +364,9 @@ func (s *AuthService) LoginWithGoogle(ctx context.Context, idToken, ip, device s
 	}
 
 	// 1. Try finding user by google_id
-	var u *domain.User
-	if claims.Subject != "" {
-		u, err = s.repo.FindByGoogleID(ctx, claims.Subject)
-		if err != nil && !errors.Is(err, repository.ErrNotFound) {
-			return nil, err
-		}
+	u, err := s.repo.FindByGoogleID(ctx, claims.Subject)
+	if err != nil && !errors.Is(err, repository.ErrNotFound) {
+		return nil, err
 	}
 
 	// 2. If not found by google_id, try finding by email
@@ -365,26 +376,41 @@ func (s *AuthService) LoginWithGoogle(ctx context.Context, idToken, ip, device s
 			return nil, err
 		}
 		if u != nil {
-			// Found existing user by email: link google_id to avoid creating duplicates
-			if claims.Subject != "" {
-				if err := s.repo.LinkGoogleAccount(ctx, u.ID, claims.Subject); err != nil {
-					return nil, err
-				}
-				u.GoogleID = &claims.Subject
-				u.IsEmailVerified = true
-				if u.Status == domain.StatusPendingVerification {
-					u.Status = domain.StatusActive
-				}
+			// Check deletion, suspension, inactive, and lock state BEFORE linking google_id.
+			if u.IsDeleted {
+				return nil, apperr.Forbidden("ACCOUNT_DELETED", "Account has been deleted")
+			}
+			if u.Status == domain.StatusSuspended {
+				return nil, apperr.Forbidden("ACCOUNT_SUSPENDED", "Account is suspended")
+			}
+			if u.Status == domain.StatusInactive {
+				return nil, apperr.Forbidden("USER_INACTIVE", "User account is inactive or disabled")
+			}
+			if u.AccountLockedUntil != nil && u.AccountLockedUntil.After(time.Now()) {
+				return nil, apperr.Unauthorized("INVALID_CREDENTIALS", invalidCredentials)
+			}
+			// Found existing user by email: link google_id and strip unverified password to stop pre-hijack.
+			if err := s.repo.LinkGoogleAccount(ctx, u.ID, claims.Subject); err != nil {
+				return nil, err
+			}
+			u.GoogleID = &claims.Subject
+			u.IsEmailVerified = true
+			if u.Status == domain.StatusPendingVerification {
+				u.PasswordHash = ""
+				u.Status = domain.StatusActive
 			}
 		}
 	}
 
 	// 3. If user still does not exist, create a new one
 	if u == nil {
-		fullName := claims.Name
-		if strings.TrimSpace(fullName) == "" {
+		fullName := strings.TrimSpace(claims.Name)
+		if fullName == "" {
 			parts := strings.Split(claims.Email, "@")
 			fullName = parts[0]
+		}
+		if r := []rune(fullName); len(r) > 100 {
+			fullName = string(r[:100])
 		}
 		id, err := s.repo.CreateGoogleUser(ctx, fullName, claims.Email, claims.Subject)
 		if err != nil {
@@ -403,6 +429,9 @@ func (s *AuthService) LoginWithGoogle(ctx context.Context, idToken, ip, device s
 		}
 	}
 
+	if u.AccountLockedUntil != nil && u.AccountLockedUntil.After(time.Now()) {
+		return nil, apperr.Unauthorized("INVALID_CREDENTIALS", invalidCredentials)
+	}
 	if err := canSignIn(u); err != nil {
 		return nil, err
 	}
@@ -458,9 +487,6 @@ func (s *AuthService) VerifyOtp(ctx context.Context, target, code, ip, device st
 	if isEmail {
 		otpType = domain.OtpEmailVerification
 	}
-	if err := s.otp.Verify(ctx, target, otpType, code); err != nil {
-		return nil, err
-	}
 
 	u, err := s.repo.FindByIdentifier(ctx, target)
 	if errors.Is(err, repository.ErrNotFound) {
@@ -469,6 +495,20 @@ func (s *AuthService) VerifyOtp(ctx context.Context, target, code, ip, device st
 	if err != nil {
 		return nil, err
 	}
+	if u.IsDeleted {
+		return nil, apperr.Forbidden("ACCOUNT_DELETED", "Account has been deleted")
+	}
+	if u.Status == domain.StatusSuspended {
+		return nil, apperr.Forbidden("ACCOUNT_SUSPENDED", "Account is suspended")
+	}
+	if u.Status == domain.StatusInactive {
+		return nil, apperr.Forbidden("USER_INACTIVE", "User account is inactive or disabled")
+	}
+
+	if err := s.otp.Verify(ctx, target, otpType, code); err != nil {
+		return nil, err
+	}
+
 	if err := s.repo.MarkVerified(ctx, u.ID, isEmail); err != nil {
 		return nil, err
 	}
@@ -476,11 +516,17 @@ func (s *AuthService) VerifyOtp(ctx context.Context, target, code, ip, device st
 	if u, err = s.repo.FindByID(ctx, u.ID); err != nil {
 		return nil, err
 	}
+	if err := canSignIn(u); err != nil {
+		return nil, err
+	}
 	return s.issue(ctx, u, ip, device)
 }
 
-// ResendOtp is deliberately silent about whether the identifier exists.
+// ResendOtp rejects password reset OTP requests and inactive/suspended/deleted accounts.
 func (s *AuthService) ResendOtp(ctx context.Context, target string, t domain.OtpType, ip string) error {
+	if t == domain.OtpPasswordReset {
+		return apperr.BadRequest("INVALID_OTP_TYPE", "Password reset links cannot be resent via /otp/resend")
+	}
 	u, err := s.repo.FindByIdentifier(ctx, target)
 	if errors.Is(err, repository.ErrNotFound) {
 		return nil
@@ -488,23 +534,37 @@ func (s *AuthService) ResendOtp(ctx context.Context, target string, t domain.Otp
 	if err != nil {
 		return err
 	}
+	if u.IsDeleted {
+		return apperr.Forbidden("ACCOUNT_DELETED", "Account has been deleted")
+	}
+	if u.Status == domain.StatusSuspended {
+		return apperr.Forbidden("ACCOUNT_SUSPENDED", "Account is suspended")
+	}
+	if u.Status == domain.StatusInactive {
+		return apperr.Forbidden("USER_INACTIVE", "User account is inactive or disabled")
+	}
 	_, err = s.otp.Generate(ctx, &u.ID, target, t, ip)
 	return err
 }
 
 func (s *AuthService) Refresh(ctx context.Context, raw, ip, device string) (*AuthResult, error) {
-	userID, err := s.tokens.Rotate(ctx, raw)
+	access, refresh, u, err := s.tokens.RotateAndIssue(ctx, raw, ip, device, func(ctx context.Context, userID int64) (*domain.User, error) {
+		u, err := s.repo.FindByID(ctx, userID)
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil, apperr.Unauthorized("INVALID_REFRESH_TOKEN", "Invalid refresh token")
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := canSignIn(u); err != nil {
+			return nil, err
+		}
+		return u, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	u, err := s.repo.FindByID(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	if err := canSignIn(u); err != nil {
-		return nil, err
-	}
-	return s.issue(ctx, u, ip, device)
+	return &AuthResult{AccessToken: access, RefreshToken: refresh, User: view(u)}, nil
 }
 
 func (s *AuthService) Logout(ctx context.Context, raw string) error {
@@ -524,6 +584,9 @@ func (s *AuthService) ForgotPassword(ctx context.Context, identifier, ip string)
 	}
 	if err != nil {
 		return err
+	}
+	if u.IsDeleted || u.Status == domain.StatusSuspended || u.Status == domain.StatusInactive {
+		return nil
 	}
 	token, err := s.otp.GenerateResetToken(ctx, &u.ID, identifier, ip)
 	if err != nil {
@@ -577,6 +640,9 @@ func (s *AuthService) ResetPassword(ctx context.Context, identifier, token, newP
 func (s *AuthService) Me(ctx context.Context, userID int64) (*UserView, error) {
 	u, err := s.repo.FindByID(ctx, userID)
 	if err != nil {
+		return nil, err
+	}
+	if err := canSignIn(u); err != nil {
 		return nil, err
 	}
 	v := view(u)

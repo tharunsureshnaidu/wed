@@ -65,6 +65,18 @@ func TestValidationErrors(t *testing.T) {
 			wantMsg:    "Invalid latitude",
 		},
 		{
+			name:       "NaN latitude rejected",
+			query:      "?lat=NaN&lng=77.5946&type=ALL",
+			wantStatus: http.StatusBadRequest,
+			wantMsg:    "Invalid latitude",
+		},
+		{
+			name:       "NaN radiusKm rejected",
+			query:      "?lat=12.9716&lng=77.5946&type=ALL&radiusKm=NaN",
+			wantStatus: http.StatusBadRequest,
+			wantMsg:    "Invalid radiusKm",
+		},
+		{
 			name:       "Missing longitude",
 			query:      "?lat=12.9716&type=ALL",
 			wantStatus: http.StatusBadRequest,

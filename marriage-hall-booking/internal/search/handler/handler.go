@@ -54,6 +54,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	// Clearing history is the other half of having it: a user who searched
 	// something they would rather not see again needs a way to remove it.
 	mux.HandleFunc("DELETE /api/v1/search/recent", h.clearRecentSearches)
+	mux.HandleFunc("DELETE /api/v1/search/recent/{term}", h.removeRecentSearch)
 	mux.HandleFunc("GET /api/v1/search/recently-viewed", h.recentlyViewed)
 	mux.HandleFunc("GET /api/v1/search/trending", h.trending)
 	mux.HandleFunc("GET /api/v1/search/popular-cities", h.popularCities)
@@ -73,6 +74,43 @@ func (h *Handler) clearRecentSearches(w http.ResponseWriter, r *http.Request) {
 	response.OK(w, "Recent searches cleared", nil)
 }
 
+// removeRecentSearch deletes a single search term from the caller's own
+// recent search list without clearing the rest of the history.
+func (h *Handler) removeRecentSearch(w http.ResponseWriter, r *http.Request) {
+	term := strings.TrimSpace(r.PathValue("term"))
+	if term == "" {
+		response.Error(w, http.StatusBadRequest, "Search term is required", "VALIDATION_ERROR")
+		return
+	}
+	if h.rdb == nil {
+		response.OK(w, "Recent search removed", nil)
+		return
+	}
+	ctx := r.Context()
+	key := "search:recent:" + h.viewer(r)
+	removed, err := h.rdb.LRem(ctx, key, 0, term).Result()
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	if removed == 0 {
+		vals, err := h.rdb.LRange(ctx, key, 0, -1).Result()
+		if err != nil {
+			httpx.Fail(w, err)
+			return
+		}
+		for _, v := range vals {
+			if strings.EqualFold(strings.TrimSpace(v), term) {
+				if err := h.rdb.LRem(ctx, key, 0, v).Err(); err != nil {
+					httpx.Fail(w, err)
+					return
+				}
+			}
+		}
+	}
+	response.OK(w, "Recent search removed", nil)
+}
+
 // viewer identifies the caller for personalised lists: recent searches and
 // recently viewed venues.
 //
@@ -87,13 +125,15 @@ func (h *Handler) clearRecentSearches(w http.ResponseWriter, r *http.Request) {
 // behind one NAT with the same browser still share a bucket. It is good enough
 // for a convenience list and deliberately not used for anything else.
 func (h *Handler) viewer(r *http.Request) string {
-	if tok := r.Header.Get("Authorization"); len(tok) > 7 {
-		if claims, err := h.signer.Parse(tok[7:]); err == nil {
-			return claims.UserID
-		}
-	}
 	if id, ok := middleware.UserID(r.Context()); ok {
 		return strconv.FormatInt(id, 10)
+	}
+	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") && h.signer != nil {
+		if claims, err := h.signer.Parse(strings.TrimPrefix(auth, "Bearer ")); err == nil {
+			if uid, pErr := strconv.ParseInt(claims.UserID, 10, 64); pErr == nil && !middleware.IsTokenRevoked(r.Context(), uid, claims.IssuedMs) {
+				return claims.UserID
+			}
+		}
 	}
 	sum := sha256.Sum256([]byte(httpx.IP(r) + "|" + r.UserAgent()))
 	return "anon-" + hex.EncodeToString(sum[:8])
@@ -172,6 +212,11 @@ func (h *Handler) searchVenues(w http.ResponseWriter, r *http.Request) {
 	maxCap := int(num("maxCapacity", true))
 	minBudget := num("minBudget", false)
 	maxBudget := num("maxBudget", false)
+	minRating := num("minRating", false)
+	if len(bad) == 0 && minRating > 5 {
+		response.Error(w, http.StatusBadRequest, "minRating cannot exceed 5", "VALIDATION_ERROR")
+		return
+	}
 	if len(bad) > 0 {
 		response.Error(w, http.StatusBadRequest,
 			strings.Join(bad, ", ")+" must be a non-negative number", "VALIDATION_ERROR")
@@ -197,17 +242,12 @@ func (h *Handler) searchVenues(w http.ResponseWriter, r *http.Request) {
 	// A nil slice binds as SQL NULL, and cardinality(NULL) is NULL, not 0 - so
 	// "no amenity filter" must be an empty array, not nil, or the whole WHERE
 	// clause evaluates to NULL and every row is filtered out.
-	amenities := []string{}
-	for _, a := range q["amenities"] {
-		if a != "" {
-			amenities = append(amenities, a)
-		}
-	}
+	amenities := parseAmenitiesParam(q["amenities"])
 
 	raw := strings.TrimSpace(q.Get("q") + " " + q.Get("search"))
 	text := venuesearch.Clean(raw)
 
-	st, msg := parseStay(q, time.Now())
+	st, msg := parseStay(q, time.Now().In(ist))
 	if msg != "" {
 		response.Error(w, http.StatusBadRequest, msg, "INVALID_DATES")
 		return
@@ -252,9 +292,9 @@ func (h *Handler) searchVenues(w http.ResponseWriter, r *http.Request) {
 	order := rank
 	switch q.Get("sort") {
 	case "PRICE_LOW_TO_HIGH":
-		order = "f.base_price_per_day ASC NULLS LAST, " + rank
+		order = effectivePriceSQL + " ASC NULLS LAST, " + rank
 	case "PRICE_HIGH_TO_LOW":
-		order = "f.base_price_per_day DESC NULLS LAST, " + rank
+		order = effectivePriceSQL + " DESC NULLS LAST, " + rank
 	case "RATING":
 		order = "f.rating_score DESC, " + rank
 	case "POPULARITY":
@@ -279,8 +319,8 @@ func (h *Handler) searchVenues(w http.ResponseWriter, r *http.Request) {
 		  AND ($3 = '' OR f.type = $3)
 		  AND ($4 = 0 OR f.capacity_pax >= $4)
 		  AND ($5 = 0 OR f.capacity_pax <= $5)
-		  AND ($6 = 0 OR f.base_price_per_day >= $6)
-		  AND ($7 = 0 OR f.base_price_per_day <= $7)
+		  AND ($6 = 0 OR ` + effectivePriceSQL + ` >= $6)
+		  AND ($7 = 0 OR ` + effectivePriceSQL + ` <= $7)
 		  AND (COALESCE(cardinality($8::text[]), 0) = 0 OR (
 		        SELECT count(DISTINCT a.id) FROM facility_amenities fa
 		        JOIN amenities a ON a.id = fa.amenity_id
@@ -293,7 +333,8 @@ func (h *Handler) searchVenues(w http.ResponseWriter, r *http.Request) {
 		      OR NOT EXISTS (
 		        SELECT 1 FROM facility_events fe WHERE fe.facility_id = f.id))
 		  AND ` + radiusSQL + `
-		  AND ` + availableSQL
+		  AND ` + availableSQL + `
+		  AND ($17::float8 = 0 OR COALESCE(f.avg_rating, 0) >= $17)`
 	}
 
 	// eventType filters to venues that host it. A venue which has declared
@@ -312,7 +353,7 @@ func (h *Handler) searchVenues(w http.ResponseWriter, r *http.Request) {
 		text, venuesearch.City(q.Get("city")), venuetype.Stored(vType),
 		minCap, maxCap, minBudget, maxBudget, amenities,
 		strings.ToUpper(strings.TrimSpace(evType)),
-		lat, lng, radius, st.Start, st.End, st.Slot, rooms,
+		lat, lng, radius, st.Start, st.End, st.Slot, rooms, minRating,
 	}
 	pageArgs := append(append([]any{}, args...), size, httpx.Offset(page, size))
 
@@ -353,6 +394,38 @@ func (h *Handler) searchVenues(w http.ResponseWriter, r *http.Request) {
 		Total: total, TookMs: took, Relaxed: relaxed, DidYouMean: didYouMean,
 		Facets: fc,
 	}.paged())
+}
+
+// effectivePriceSQL uses the facility day price when set and otherwise falls
+// back to a hotel's lowest active room night price so hotel budget filtering,
+// price sorting, and price range facets work consistently.
+const effectivePriceSQL = `COALESCE(f.base_price_per_day, (SELECT MIN(rt.base_price_per_night) FROM room_types rt WHERE rt.facility_id = f.id AND rt.is_deleted IS NOT TRUE))`
+
+var ist = time.FixedZone("IST", 5*3600+1800)
+
+func parseAmenitiesParam(vals []string) []string {
+	out := []string{}
+	seen := make(map[string]bool)
+	for _, raw := range vals {
+		for _, part := range strings.Split(raw, ",") {
+			trimmed := strings.TrimSpace(part)
+			key := strings.ToLower(trimmed)
+			if trimmed == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func clampRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
 }
 
 // maxRadiusKm caps radiusKm, as on /coupons/available.
@@ -405,7 +478,7 @@ func (h *Handler) didYouMean(ctx context.Context, text string, where func(string
 }
 
 // searchPage runs one search: the total, then the page. args ends with LIMIT
-// and OFFSET as $17/$18; the count ignores them.
+// and OFFSET as $18/$19; the count ignores them.
 //
 // Two queries rather than count(*) OVER(): the window would evaluate every
 // match, where the page query alone can walk the price or rating index and
@@ -419,9 +492,9 @@ func (h *Handler) searchPage(ctx context.Context, where, order string, args []an
 
 	rows, err := h.db.Query(ctx,
 		`SELECT f.id, f.name, f.type, f.city, f.description, COALESCE(f.avg_rating,0),
-		        COALESCE(f.review_count,0), f.base_price_per_day, f.capacity_pax,
+		        COALESCE(f.review_count,0), `+effectivePriceSQL+`, f.capacity_pax,
 		        COALESCE(f.is_featured,FALSE), f.lat::float8, f.lng::float8
-		 FROM facilities f`+popularJoin+where+` ORDER BY `+order+` LIMIT $17 OFFSET $18`, args...)
+		 FROM facilities f`+popularJoin+where+` ORDER BY `+order+` LIMIT $18 OFFSET $19`, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -443,6 +516,8 @@ func (h *Handler) searchPage(ctx context.Context, where, order string, args []an
 // recordSearch logs the query for trending/popular-cities and pushes it onto the
 // caller's recent list. Best-effort: analytics must never fail a search.
 func (h *Handler) recordSearch(r *http.Request, query, city string, results int, took int64) string {
+	query = clampRunes(strings.TrimSpace(query), 200)
+	city = clampRunes(strings.TrimSpace(city), 100)
 	filters, _ := json.Marshal(r.URL.Query())
 	var id string
 	err := h.db.QueryRow(r.Context(),
@@ -486,9 +561,9 @@ func (h *Handler) similar(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := h.db.Query(r.Context(),
-		`WITH src AS (SELECT type, city, capacity_pax FROM facilities WHERE id = $1)
+		`WITH src AS (SELECT type, city, capacity_pax FROM facilities WHERE id = $1 AND is_deleted IS NOT TRUE)
 		 SELECT f.id, f.name, f.type, f.city, f.description, COALESCE(f.avg_rating,0),
-		        COALESCE(f.review_count,0), f.base_price_per_day, f.capacity_pax,
+		        COALESCE(f.review_count,0), `+effectivePriceSQL+`, f.capacity_pax,
 		        COALESCE(f.is_featured,FALSE)
 		 FROM facilities f, src
 		 WHERE f.id <> $1 AND `+venuetype.LiveSQL("f")+`
@@ -631,16 +706,16 @@ func (h *Handler) popularCities(w http.ResponseWriter, r *http.Request) {
 		limit = 10
 	}
 	rows, err := h.db.Query(r.Context(),
-		`SELECT city FROM (
-		    SELECT f.city, count(*) * 10 AS score FROM facilities f
-		      WHERE `+venuetype.LiveSQL("f")+` AND f.city IS NOT NULL AND f.city <> ''
-		      GROUP BY f.city
+		`SELECT MIN(city_name) FROM (
+		    SELECT LOWER(TRIM(f.city)) AS city_key, TRIM(f.city) AS city_name, count(*) * 10 AS score FROM facilities f
+		      WHERE `+venuetype.LiveSQL("f")+` AND f.city IS NOT NULL AND TRIM(f.city) <> ''
+		      GROUP BY LOWER(TRIM(f.city)), TRIM(f.city)
 		    UNION ALL
-		    SELECT e.city, count(*) AS score FROM search_events e
-		      WHERE e.city IS NOT NULL AND e.city <> ''
+		    SELECT LOWER(TRIM(e.city)) AS city_key, TRIM(e.city) AS city_name, count(*) AS score FROM search_events e
+		      WHERE e.city IS NOT NULL AND TRIM(e.city) <> ''
 		        AND e.created_at > CURRENT_TIMESTAMP - interval '30 days'
-		      GROUP BY e.city
-		 ) t GROUP BY city ORDER BY sum(score) DESC LIMIT $1`, limit)
+		      GROUP BY LOWER(TRIM(e.city)), TRIM(e.city)
+		 ) t GROUP BY city_key ORDER BY sum(score) DESC LIMIT $1`, limit)
 	if err != nil {
 		httpx.Fail(w, err)
 		return

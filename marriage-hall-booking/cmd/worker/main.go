@@ -59,7 +59,20 @@ func main() {
 	}
 	defer db.Close()
 
+	if config.IsProduction() {
+		var seeded int
+		if err := db.QueryRow(ctx,
+			`SELECT count(*) FROM users WHERE is_deleted = FALSE AND password_hash = $1`,
+			seededAdminHash).Scan(&seeded); err != nil {
+			logger.Fatal("seeded admin check", logger.Err(err))
+		}
+		if seeded > 0 {
+			logger.Fatal("refusing to start in production: the development admin (admin@example.com / Admin@123, migration 026) still has its published password - change it or delete the account")
+		}
+	}
+
 	bookings := bookingrepo.New(db)
+	var wg sync.WaitGroup
 
 	// Notifications: the consumer below only writes outbox rows; this ticker
 	// does the vendor calls and the retry-until-acknowledged chasing.
@@ -69,7 +82,11 @@ func main() {
 	}
 	// Tick faster than the retry interval: the tick only decides how promptly a
 	// due row is noticed, RetryEvery decides how often one becomes due.
-	go notifier.Run(ctx, envDuration("NOTIFY_TICK", 30*time.Second))
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		notifier.Run(ctx, envDuration("NOTIFY_TICK", 30*time.Second))
+	}()
 
 	// Users who never sent a location get one inferred from the venues they
 	// have booked, so geo targeting is not empty on day one. Weakest source,
@@ -84,7 +101,9 @@ func main() {
 	// Reminder sweep: the date-driven notifications nothing else can trigger.
 	// Hourly rather than per-minute - these are day-granularity reminders, and
 	// the outbox unique index absorbs the repeated runs within a day.
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		ticker := time.NewTicker(envDuration("REMINDER_TICK", time.Hour))
 		defer ticker.Stop()
 		for {
@@ -115,7 +134,9 @@ func main() {
 
 	// Sweeper: release slots held by bookings that were never paid for. This is
 	// what stops an abandoned checkout from blocking a date forever.
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		for {
@@ -145,7 +166,6 @@ func main() {
 		logger.Fatal("media storage unavailable", logger.Err(err))
 	}
 
-	var wg sync.WaitGroup
 	if pub.Enabled {
 		for _, topic := range consumer.Topics {
 			wg.Add(1)
@@ -177,6 +197,9 @@ func main() {
 	cancel()
 	wg.Wait()
 }
+
+// seededAdminHash is the bcrypt of Admin@123 committed in migration 026.
+const seededAdminHash = "$2a$12$pJbsKYfMGwXhzSRcsU1TYeg0aPINjbwOjkluajBuwuEdIxwBVqMfy"
 
 // retryDelay is the first wait between attempts; it doubles each time. A var
 // so the test does not sleep for a minute.

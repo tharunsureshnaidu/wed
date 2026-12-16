@@ -20,4 +20,20 @@ func TestPublicSupportRouteRegistered(t *testing.T) {
 	if pattern != "GET /api/v1/support" {
 		t.Fatalf("mux pattern for GET /api/v1/support = %q, want %q", pattern, "GET /api/v1/support")
 	}
+
+	// Clearing both email and phone together must fail validation symmetrically
+	// regardless of whether email is cleared first or phone is cleared first.
+	msg := h.checkEmailPhoneNotBothBlank(getReq, map[string]string{
+		"support.email": "",
+		"support.phone": "   ",
+	})
+	if msg == "" {
+		t.Fatal("expected error when both support email and phone are cleared")
+	}
+	if okMsg := h.checkEmailPhoneNotBothBlank(getReq, map[string]string{
+		"support.phone": "",
+		"support.email": "help@venu.in",
+	}); okMsg != "" {
+		t.Fatalf("expected clearing phone while keeping email to pass, got %q", okMsg)
+	}
 }

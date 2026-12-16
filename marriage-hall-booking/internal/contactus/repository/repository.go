@@ -15,7 +15,8 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("contact us request not found")
+	ErrNotFound       = errors.New("contact us request not found")
+	ErrStatusConflict = errors.New("contact us status changed concurrently")
 )
 
 // Repository defines persistence operations for Contact Us inquiries.
@@ -171,6 +172,34 @@ func (r *pgxRepository) Update(ctx context.Context, id string, status domain.Sta
 	}
 	if err != nil {
 		return nil, fmt.Errorf("update contact us: %w", err)
+	}
+	return &res, nil
+}
+
+func (r *pgxRepository) UpdateIfStatus(ctx context.Context, id string, expectedStatus, status domain.Status, adminResponse *string) (*domain.ContactUs, error) {
+	var res domain.ContactUs
+	err := r.db.QueryRow(ctx, `
+		UPDATE contact_us
+		   SET status = $3,
+		       admin_response = $4,
+		       updated_at = CURRENT_TIMESTAMP
+		 WHERE id = $1 AND status = $2 AND is_deleted = FALSE
+		RETURNING id::text, name, email, phone, subject, message,
+		          status, admin_response, created_at, updated_at, deleted_at, is_deleted`,
+		id, expectedStatus, status, adminResponse,
+	).Scan(
+		&res.ID, &res.Name, &res.Email, &res.Phone, &res.Subject, &res.Message,
+		&res.Status, &res.AdminResponse, &res.CreatedAt, &res.UpdatedAt, &res.DeletedAt, &res.IsDeleted,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		var exists bool
+		if qerr := r.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM contact_us WHERE id = $1 AND is_deleted = FALSE)`, id).Scan(&exists); qerr == nil && exists {
+			return nil, ErrStatusConflict
+		}
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("update contact us conditional: %w", err)
 	}
 	return &res, nil
 }

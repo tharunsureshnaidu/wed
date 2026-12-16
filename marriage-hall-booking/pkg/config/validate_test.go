@@ -20,7 +20,7 @@ func validProdConfig(t *testing.T) Config {
 	return Config{
 		ServerPort:            "8080",
 		DatabaseURL:           "postgres://app:Str0ng!DbPass#2026@db.internal:5432/venue?sslmode=require",
-		JWTSecret:             "0123456789abcdef0123456789abcdef",
+		JWTSecret:             "0123456789abcdef-0123456789abcde",
 		ResetPasswordURL:      "https://app.example.com/reset-password",
 		PublicBaseURL:         "https://api.example.com",
 		PaymentReturnURL:      "https://app.example.com/payments/return",
@@ -157,4 +157,11 @@ func TestEnvWinsOverridesDotEnvInProduction(t *testing.T) {
 	if got := os.Getenv("CASHFREE_CLIENT_SECRET"); got != "cfsk_ma_prod_real" {
 		t.Fatalf("CASHFREE_CLIENT_SECRET overwritten by .env: got %q", got)
 	}
+}
+
+func TestConfigValidate_RejectsBase64SecretDecodingUnder32Bytes(t *testing.T) {
+	cfg := validProdConfig(t)
+	// 32 valid base64 chars decodes to only 24 bytes (rejected by jwt.NewSigner)
+	cfg.JWTSecret = "0123456789abcdef0123456789abcdef"
+	assertHasProblem(t, cfg.Validate(), "decodes to 24 bytes")
 }

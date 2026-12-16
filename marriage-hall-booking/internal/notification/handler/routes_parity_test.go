@@ -3,6 +3,7 @@ package handler
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,5 +28,33 @@ func TestNotificationPatchAndPutAliasesRegistered(t *testing.T) {
 		if pattern != tc.wantPattern {
 			t.Errorf("%s %s: pattern = %q, want %q", tc.method, tc.path, pattern, tc.wantPattern)
 		}
+	}
+}
+
+func TestAckAndDeclineGetDoesNotMutateAndCompositeCursor(t *testing.T) {
+	h := &Handler{}
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	// Safe with nil svc: GET must only render the confirmation form, never hit DB/service.
+	for _, path := range []string{"/ack/sample-token-123", "/decline/sample-token-123"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET %s returned %d", path, rr.Code)
+		}
+		body := rr.Body.String()
+		if !strings.Contains(body, `method="POST"`) || !strings.Contains(body, path) {
+			t.Fatalf("GET %s expected confirmation POST form, got %s", path, body)
+		}
+	}
+
+	ts, id, errMsg := parseBeforeCursor("2026-12-15T10:00:00Z|d7f7c967-4ccb-4374-8c05-b027a7312427")
+	if errMsg != "" || ts == nil || id == nil || *id != "d7f7c967-4ccb-4374-8c05-b027a7312427" {
+		t.Fatalf("unexpected composite cursor parse: ts=%v id=%v err=%q", ts, id, errMsg)
+	}
+	if _, _, msg := parseBeforeCursor("2026-12-15T10:00:00Z|bad-uuid"); msg == "" {
+		t.Fatal("expected invalid UUID suffix in composite cursor to fail")
 	}
 }

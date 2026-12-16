@@ -105,11 +105,17 @@ func (s *CompareService) Compare(ctx context.Context, req CompareRequest) (*Comp
 		return nil, apperr.BadRequest("VALIDATION_ERROR", "At most 3 venues can be compared at once")
 	}
 
-	// 4. Validate UUID format and check duplicates
+	// 4. Validate coordinates, UUID format (case-insensitive) and check duplicates
+	if req.UserLat != nil && (math.IsNaN(*req.UserLat) || math.IsInf(*req.UserLat, 0) || *req.UserLat < -90 || *req.UserLat > 90) {
+		return nil, apperr.BadRequest("VALIDATION_ERROR", "lat must be between -90 and 90")
+	}
+	if req.UserLng != nil && (math.IsNaN(*req.UserLng) || math.IsInf(*req.UserLng, 0) || *req.UserLng < -180 || *req.UserLng > 180) {
+		return nil, apperr.BadRequest("VALIDATION_ERROR", "lng must be between -180 and 180")
+	}
 	seen := make(map[string]bool, len(ids))
 	cleanIDs := make([]string, 0, len(ids))
 	for _, id := range ids {
-		trimmed := strings.TrimSpace(id)
+		trimmed := strings.ToLower(strings.TrimSpace(id))
 		if trimmed == "" || !httpx.ValidUUID(trimmed) {
 			return nil, apperr.BadRequest("VALIDATION_ERROR", "Each venue id must be a valid UUID")
 		}
@@ -131,10 +137,10 @@ func (s *CompareService) Compare(ctx context.Context, req CompareRequest) (*Comp
 		return nil, apperr.New(http.StatusNotFound, "FACILITY_NOT_FOUND", "One or more venues could not be found")
 	}
 
-	// Map found facilities by ID to easily preserve requested input order
+	// Map found facilities by lowercased ID to easily preserve requested input order
 	byID := make(map[string]repository.Facility, len(found))
 	for _, f := range found {
-		byID[f.ID] = f
+		byID[strings.ToLower(f.ID)] = f
 	}
 
 	// 6. Strict Type Validation and Mixed Type Rejection
@@ -144,12 +150,6 @@ func (s *CompareService) Compare(ctx context.Context, req CompareRequest) (*Comp
 				return nil, apperr.BadRequest("INVALID_COMPARISON_TYPE", "Cannot compare venues of different types. All venues must be hotels. Mixed comparisons are not allowed.")
 			}
 			return nil, apperr.BadRequest("INVALID_COMPARISON_TYPE", "Cannot compare venues of different types. All venues must be marriage halls. Mixed comparisons are not allowed.")
-		}
-	}
-
-	for i := 1; i < len(found); i++ {
-		if found[i].Type != found[0].Type {
-			return nil, apperr.BadRequest("INVALID_COMPARISON_TYPE", "Mixed comparisons are not allowed. All venues must be of the same type.")
 		}
 	}
 
@@ -170,7 +170,9 @@ func (s *CompareService) Compare(ctx context.Context, req CompareRequest) (*Comp
 		for i := range ordered {
 			ptrs[i] = &ordered[i]
 		}
-		_ = dp.PopulateDiscounts(ctx, ptrs)
+		if err := dp.PopulateDiscounts(ctx, ptrs); err != nil {
+			return nil, err
+		}
 	}
 
 	// 8. Fetch auxiliary details in batch (No N+1 queries)

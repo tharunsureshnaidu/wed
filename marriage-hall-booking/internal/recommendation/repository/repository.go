@@ -124,15 +124,22 @@ func (r *Repo) GetRecommendations(ctx context.Context, params dto.Recommendation
 	if nearbyTotal > 0 {
 		nearbyIDsQuery := `SELECT f.id::text` + facilityrepo.FacilityFrom + whereClause
 		nRows, err := r.db.Query(ctx, nearbyIDsQuery, args...)
-		if err == nil {
-			for nRows.Next() {
-				var nid string
-				if err := nRows.Scan(&nid); err == nil {
-					allNearbyIDs = append(allNearbyIDs, nid)
-				}
-			}
-			nRows.Close()
+		if err != nil {
+			return nil, 0, err
 		}
+		for nRows.Next() {
+			var nid string
+			if err := nRows.Scan(&nid); err != nil {
+				nRows.Close()
+				return nil, 0, err
+			}
+			allNearbyIDs = append(allNearbyIDs, nid)
+		}
+		if err := nRows.Err(); err != nil {
+			nRows.Close()
+			return nil, 0, err
+		}
+		nRows.Close()
 	}
 
 	fbArgs := []any{dbType, eventType, allNearbyIDs}
@@ -184,31 +191,56 @@ func (r *Repo) GetRecommendations(ctx context.Context, params dto.Recommendation
 	}
 
 	if len(facilities) == 0 {
-		return []facilityrepo.VenueResponse{}, 0, nil
+		return []facilityrepo.VenueResponse{}, total, nil
 	}
 
-	// Batch-load event codes
-	events, err := facilityrepo.New(r.db).EventsOfMany(ctx, ids)
-	if err == nil {
-		for _, fac := range facilities {
-			fac.EventCodes = events[fac.ID]
+	facRepo := facilityrepo.New(r.db)
+	events, err := facRepo.EventsOfMany(ctx, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, fac := range facilities {
+		fac.EventCodes = events[fac.ID]
+	}
+
+	images, err := facRepo.AllImagesOfMany(ctx, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, fac := range facilities {
+		if im, ok := images[fac.ID]; ok && im != nil {
+			fac.Images = im
+			fac.CoverImage = facilityrepo.DeriveCoverImage(im)
 		}
 	}
 
-	// Batch-load images
-	if len(ids) > 0 {
-		images, err := facilityrepo.New(r.db).AllImagesOfMany(ctx, ids)
-		if err == nil {
-			for _, fac := range facilities {
-				if im, ok := images[fac.ID]; ok && im != nil {
-					fac.Images = im
-					fac.CoverImage = facilityrepo.DeriveCoverImage(im)
-				}
-			}
-		}
+	amenities, err := facRepo.AmenitiesOfMany(ctx, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, fac := range facilities {
+		fac.Amenities = amenities[fac.ID]
 	}
 
-	_ = facilityrepo.New(r.db).PopulateDiscounts(ctx, facilities)
+	policies, err := facRepo.PoliciesOfMany(ctx, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, fac := range facilities {
+		fac.Policies = policies[fac.ID]
+	}
+
+	reviews, err := facRepo.ReviewsOfMany(ctx, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, fac := range facilities {
+		fac.Reviews = reviews[fac.ID]
+	}
+
+	if err := facRepo.PopulateDiscounts(ctx, facilities); err != nil {
+		return nil, 0, err
+	}
 
 	venues := make([]facilityrepo.VenueResponse, len(facilities))
 	for i, fac := range facilities {

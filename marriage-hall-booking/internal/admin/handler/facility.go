@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -38,7 +39,7 @@ func (h *Handler) RegisterFacilityAdmin(mux *http.ServeMux) {
 	admin := func(fn http.HandlerFunc) http.Handler {
 		return middleware.Chain(fn,
 			middleware.RequireAuth(h.signer),
-			middleware.RequireRole(domain.RoleAdmin))
+			middleware.RequireRole(domain.RoleAdmin, domain.RoleSuperAdmin))
 	}
 
 	mux.Handle("GET /api/v1/admin/facilities/{id}", admin(h.facilityDetail))
@@ -106,14 +107,65 @@ func (h *Handler) patchFacility(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var e validate.Errors
-	if req.Name != nil && strings.TrimSpace(*req.Name) == "" {
-		e = append(e, "Name cannot be empty")
+	if req.Name != nil {
+		trimmed := strings.TrimSpace(*req.Name)
+		if trimmed == "" {
+			e = append(e, "Name cannot be empty")
+		} else if utf8.RuneCountInString(trimmed) > 200 {
+			e = append(e, "Name must be at most 200 characters")
+		}
+	}
+	if req.City != nil && utf8.RuneCountInString(strings.TrimSpace(*req.City)) > 100 {
+		e = append(e, "City must be at most 100 characters")
+	}
+	if req.State != nil && utf8.RuneCountInString(strings.TrimSpace(*req.State)) > 100 {
+		e = append(e, "State must be at most 100 characters")
+	}
+	if req.Country != nil && utf8.RuneCountInString(strings.TrimSpace(*req.Country)) > 100 {
+		e = append(e, "Country must be at most 100 characters")
+	}
+	if req.Zipcode != nil && utf8.RuneCountInString(strings.TrimSpace(*req.Zipcode)) > 20 {
+		e = append(e, "Zipcode must be at most 20 characters")
+	}
+	if req.FullAddress != nil && utf8.RuneCountInString(strings.TrimSpace(*req.FullAddress)) > 500 {
+		e = append(e, "Full address must be at most 500 characters")
+	}
+	if req.Website != nil && strings.TrimSpace(*req.Website) != "" {
+		w := strings.TrimSpace(*req.Website)
+		if utf8.RuneCountInString(w) > 500 {
+			e = append(e, "Website must be at most 500 characters")
+		}
+		e.URL("Website", &w)
+	}
+	if req.Lat != nil && !(*req.Lat >= -90 && *req.Lat <= 90) {
+		e = append(e, "lat must be between -90 and 90")
+	}
+	if req.Lng != nil && !(*req.Lng >= -180 && *req.Lng <= 180) {
+		e = append(e, "lng must be between -180 and 180")
 	}
 	if req.StarRating != nil && (*req.StarRating < 1 || *req.StarRating > 5) {
 		e = append(e, "Star rating must be between 1 and 5")
 	}
 	if req.BasePricePerDay != nil && *req.BasePricePerDay < 0 {
 		e = append(e, "Base price cannot be negative")
+	}
+	if req.CapacityPax != nil && *req.CapacityPax < 0 {
+		e = append(e, "capacityPax cannot be negative")
+	}
+	if req.AreaSqft != nil && *req.AreaSqft < 0 {
+		e = append(e, "areaSqft cannot be negative")
+	}
+	if req.SeatingCapacity != nil && *req.SeatingCapacity < 0 {
+		e = append(e, "seatingCapacity cannot be negative")
+	}
+	if req.FloatingCapacity != nil && *req.FloatingCapacity < 0 {
+		e = append(e, "floatingCapacity cannot be negative")
+	}
+	if req.MinBookingSize != nil && *req.MinBookingSize < 0 {
+		e = append(e, "minBookingSize cannot be negative")
+	}
+	if req.DiscountLabel != nil && utf8.RuneCountInString(strings.TrimSpace(*req.DiscountLabel)) > 100 {
+		e = append(e, "discountLabel must be at most 100 characters")
 	}
 	if req.ContactEmail != nil && *req.ContactEmail != "" {
 		e.Email("Contact email", req.ContactEmail)
@@ -369,9 +421,9 @@ func (h *Handler) clearRating(w http.ResponseWriter, r *http.Request) {
 		`UPDATE facilities f SET
 		    rating_is_manual = FALSE,
 		    avg_rating = COALESCE((SELECT round(avg(rating)::numeric, 2) FROM reviews
-		        WHERE facility_id = f.id AND is_deleted = FALSE), 0),
+		        WHERE facility_id = f.id AND is_deleted = FALSE AND status = 'APPROVED'), 0),
 		    review_count = (SELECT count(*) FROM reviews
-		        WHERE facility_id = f.id AND is_deleted = FALSE),
+		        WHERE facility_id = f.id AND is_deleted = FALSE AND status = 'APPROVED'),
 		    updated_at = CURRENT_TIMESTAMP
 		 WHERE f.id = $1 AND f.is_deleted = FALSE
 		 RETURNING avg_rating, review_count`, id).Scan(&avg, &count)

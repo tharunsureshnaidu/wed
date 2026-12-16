@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net/url"
 	"os"
@@ -8,6 +9,14 @@ import (
 
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/notify"
 )
+
+func decodedJWTKeyLen(secret string) int {
+	key, err := base64.StdEncoding.DecodeString(secret)
+	if err != nil {
+		key = []byte(secret)
+	}
+	return len(key)
+}
 
 // IsProduction reports whether this process is meant to serve real users.
 // Anything other than an explicit production marker is treated as development,
@@ -46,8 +55,8 @@ func (c Config) Validate() []string {
 		validateHTTPSURL(retURL, "PAYMENT_RETURN_URL", "payment return URL must be a public HTTPS URL", add)
 	}
 
-	if len(c.JWTSecret) < 32 {
-		add("JWT_SECRET is %d bytes: under 32 is brute-forceable for a token that grants account access", len(c.JWTSecret))
+	if n := decodedJWTKeyLen(c.JWTSecret); n < 32 {
+		add("JWT_SECRET decodes to %d bytes: under 32 bytes is brute-forceable for a token that grants account access", n)
 	}
 
 	c.validateCashfree(add)

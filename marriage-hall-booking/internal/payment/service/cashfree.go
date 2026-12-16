@@ -208,7 +208,7 @@ func (c *CashfreeClient) CreateOrder(ctx context.Context, bookingID string, user
 	if len(cleanID) > 16 {
 		cleanID = cleanID[:16]
 	}
-	merchantOrderID := fmt.Sprintf("ord_%s_%d", cleanID, time.Now().Unix())
+	merchantOrderID := fmt.Sprintf("ord_%s_%d_%s", cleanID, time.Now().Unix(), randHex(4))
 
 	customerPhone = sanitizePhone(customerPhone)
 	customerEmail = strings.TrimSpace(customerEmail)
@@ -312,7 +312,7 @@ func (c *CashfreeClient) GetOrderStatus(ctx context.Context, orderID string) (*P
 	if strings.TrimSpace(orderID) == "" {
 		return nil, fmt.Errorf("order id required")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/pg/orders/%s", c.baseURL, orderID), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/pg/orders/%s", c.baseURL, url.PathEscape(strings.TrimSpace(orderID))), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -563,8 +563,9 @@ func (m *MockPaymentProvider) CreateOrder(ctx context.Context, bookingID string,
 		cleanID = cleanID[:16]
 	}
 	now := time.Now().Unix()
-	orderID := fmt.Sprintf("cf_mock_%s_%d", cleanID, now)
-	sessionID := fmt.Sprintf("session_mock_%s_%d", cleanID, now)
+	suffix := randHex(4)
+	orderID := fmt.Sprintf("cf_mock_%s_%d_%s", cleanID, now, suffix)
+	sessionID := fmt.Sprintf("session_mock_%s_%d_%s", cleanID, now, suffix)
 	checkoutURL := fmt.Sprintf("%s/mock-checkout?payment_session_id=%s", m.BaseURL, sessionID)
 
 	order := &ProviderOrder{

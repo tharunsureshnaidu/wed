@@ -56,7 +56,7 @@ func (h *Handler) listMine(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.db.Query(r.Context(), `
 		SELECT r.id::text, f.id::text, f.name, f.city,
 		       (SELECT i.url FROM facility_images i
-		         WHERE i.facility_id = f.id
+		         WHERE i.facility_id = f.id AND COALESCE(i.status, 'READY') <> 'FAILED'
 		         ORDER BY i.is_cover DESC, i.sort_order LIMIT 1),
 		       r.rating, r.title, r.comment, r.status, r.created_at
 		  FROM reviews r

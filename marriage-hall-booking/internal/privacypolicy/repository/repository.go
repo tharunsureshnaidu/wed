@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -69,6 +70,10 @@ func (r *Repo) Create(ctx context.Context, p *PrivacyPolicy) error {
 	err := r.db.QueryRow(ctx, query, p.Title, p.Content, p.Version, p.CreatedBy, p.UpdatedBy).
 		Scan(&p.ID, &p.Status, &p.EffectiveFrom, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return ErrVersionConflict
+		}
 		return fmt.Errorf("create privacy policy: %w", err)
 	}
 	return nil
@@ -164,6 +169,10 @@ func (r *Repo) Update(ctx context.Context, id int64, title, content, version str
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return nil, ErrVersionConflict
+		}
 		return nil, fmt.Errorf("update privacy policy: %w", err)
 	}
 	return &p, nil
@@ -217,22 +226,48 @@ func (r *Repo) Activate(ctx context.Context, id int64, updatedBy *int64, effecti
 }
 
 func (r *Repo) Deactivate(ctx context.Context, id int64, updatedBy *int64) (*PrivacyPolicy, error) {
-	query := `
-		UPDATE privacy_policies
-		SET status = 'INACTIVE', updated_at = CURRENT_TIMESTAMP, updated_by = $1
-		WHERE id = $2
-		RETURNING id, title, content, version, status, effective_from, created_at, updated_at, created_by, updated_by
-	`
-	var p PrivacyPolicy
-	err := r.db.QueryRow(ctx, query, updatedBy, id).Scan(
-		&p.ID, &p.Title, &p.Content, &p.Version, &p.Status, &p.EffectiveFrom,
-		&p.CreatedAt, &p.UpdatedAt, &p.CreatedBy, &p.UpdatedBy,
-	)
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin deactivate transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var currentStatus string
+	err = tx.QueryRow(ctx,
+		`SELECT status FROM privacy_policies WHERE id = $1 FOR UPDATE`, id).Scan(&currentStatus)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
+		return nil, fmt.Errorf("lock privacy policy: %w", err)
+	}
+	if currentStatus == "ACTIVE" {
+		var otherActive int64
+		if err := tx.QueryRow(ctx,
+			`SELECT count(*) FROM privacy_policies WHERE status = 'ACTIVE' AND id <> $1`, id).
+			Scan(&otherActive); err != nil {
+			return nil, fmt.Errorf("check active privacy policies: %w", err)
+		}
+		if otherActive == 0 {
+			return nil, ErrNoActivePolicy
+		}
+	}
+
+	var p PrivacyPolicy
+	err = tx.QueryRow(ctx, `
+		UPDATE privacy_policies
+		SET status = 'INACTIVE', updated_at = CURRENT_TIMESTAMP, updated_by = $1
+		WHERE id = $2
+		RETURNING id, title, content, version, status, effective_from, created_at, updated_at, created_by, updated_by
+	`, updatedBy, id).Scan(
+		&p.ID, &p.Title, &p.Content, &p.Version, &p.Status, &p.EffectiveFrom,
+		&p.CreatedAt, &p.UpdatedAt, &p.CreatedBy, &p.UpdatedBy,
+	)
+	if err != nil {
 		return nil, fmt.Errorf("deactivate privacy policy: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit deactivate transaction: %w", err)
 	}
 	return &p, nil
 }

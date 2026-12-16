@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"golang.org/x/oauth2"
 )
@@ -124,4 +125,16 @@ type staticToken struct{}
 
 func (staticToken) Token() (*oauth2.Token, error) {
 	return &oauth2.Token{AccessToken: "test"}, nil
+}
+
+func TestTruncateUTF8AndSanitizeSMTPHeader(t *testing.T) {
+	s := "₹₹₹₹₹₹"
+	out := truncate(s, 3)
+	if !utf8.ValidString(out) || out != "₹₹₹..." {
+		t.Fatalf("truncate corrupted UTF-8: got %q (valid=%v)", out, utf8.ValidString(out))
+	}
+	inj := sanitizeSMTPHeader("Booking\r\nBcc: attacker@evil.com")
+	if strings.ContainsAny(inj, "\r\n") {
+		t.Fatalf("SMTP header still contains CR/LF: %q", inj)
+	}
 }

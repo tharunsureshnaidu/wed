@@ -26,9 +26,9 @@ func TestCompressResizesAndReencodes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out, ct, ext, ok := compressImage(bytes.NewReader(raw.Bytes()))
-	if !ok {
-		t.Fatal("compressImage refused a valid PNG")
+	out, ct, ext, ok, cErr := compressImage(bytes.NewReader(raw.Bytes()))
+	if cErr != nil || !ok {
+		t.Fatalf("compressImage refused a valid PNG (err=%v)", cErr)
 	}
 	if ct != "image/jpeg" || ext != ".jpg" {
 		t.Errorf("got %s/%s, want image/jpeg/.jpg", ct, ext)
@@ -57,9 +57,9 @@ func TestCompressLeavesSmallImagesAlone(t *testing.T) {
 	var raw bytes.Buffer
 	png.Encode(&raw, src)
 
-	out, _, _, ok := compressImage(bytes.NewReader(raw.Bytes()))
-	if !ok {
-		t.Fatal("refused a small PNG")
+	out, _, _, ok, cErr := compressImage(bytes.NewReader(raw.Bytes()))
+	if cErr != nil || !ok {
+		t.Fatalf("refused a small PNG (err=%v)", cErr)
 	}
 	img, _, _ := image.Decode(bytes.NewReader(out))
 	if img.Bounds().Dx() != 800 || img.Bounds().Dy() != 600 {
@@ -74,9 +74,9 @@ func TestTransparencyFlattensToWhite(t *testing.T) {
 	var raw bytes.Buffer
 	png.Encode(&raw, src)
 
-	out, _, _, ok := compressImage(bytes.NewReader(raw.Bytes()))
-	if !ok {
-		t.Fatal("refused")
+	out, _, _, ok, cErr := compressImage(bytes.NewReader(raw.Bytes()))
+	if cErr != nil || !ok {
+		t.Fatalf("refused (err=%v)", cErr)
 	}
 	img, _, _ := image.Decode(bytes.NewReader(out))
 	r, g, b, _ := img.At(5, 5).RGBA()
@@ -88,7 +88,7 @@ func TestTransparencyFlattensToWhite(t *testing.T) {
 // Anything that is not a decodable image is refused, so the caller stores the
 // original rather than writing a corrupt file.
 func TestCompressRefusesNonImages(t *testing.T) {
-	if _, _, _, ok := compressImage(bytes.NewReader([]byte("<html>not an image"))); ok {
-		t.Error("accepted non-image bytes")
+	if _, _, _, ok, err := compressImage(bytes.NewReader([]byte("<html>not an image"))); err != nil || ok {
+		t.Errorf("accepted non-image bytes (ok=%v err=%v)", ok, err)
 	}
 }

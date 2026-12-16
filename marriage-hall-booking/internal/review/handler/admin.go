@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/auth/domain"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/httpx"
@@ -27,7 +29,7 @@ func (h *Handler) RegisterAdmin(mux *http.ServeMux) {
 	admin := func(fn http.HandlerFunc) http.Handler {
 		return middleware.Chain(fn,
 			middleware.RequireAuth(h.signer),
-			middleware.RequireRole(domain.RoleAdmin))
+			middleware.RequireRole(domain.RoleAdmin, domain.RoleSuperAdmin))
 	}
 	mux.Handle("GET /api/v1/admin/reviews", admin(h.adminList))
 	mux.Handle("POST /api/v1/admin/reviews", admin(h.adminCreate))
@@ -60,7 +62,12 @@ type adminReviewRow struct {
 
 func (h *Handler) adminList(w http.ResponseWriter, r *http.Request) {
 	page, size := httpx.Page(r)
-	statusFilter := r.URL.Query().Get("status")
+	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
+	facilityIDFilter := strings.TrimSpace(r.URL.Query().Get("facilityId"))
+	if facilityIDFilter != "" && !httpx.ValidUUID(facilityIDFilter) {
+		response.Error(w, http.StatusBadRequest, "Invalid facilityId", "VALIDATION_ERROR")
+		return
+	}
 
 	qCount := `SELECT COUNT(*) FROM reviews r WHERE r.is_deleted = FALSE`
 	qRows := `SELECT r.id::text, r.user_id, u.full_name, r.facility_id::text, f.name,
@@ -69,26 +76,31 @@ func (h *Handler) adminList(w http.ResponseWriter, r *http.Request) {
 	            JOIN users u ON u.id = r.user_id
 	            JOIN facilities f ON f.id = r.facility_id
 	           WHERE r.is_deleted = FALSE`
-	argsCount := []any{}
-	argsRows := []any{}
+	args := []any{}
 
 	if statusFilter != "" {
-		qCount += ` AND r.status = $1`
-		qRows += ` AND r.status = $1`
-		argsCount = append(argsCount, statusFilter)
-		argsRows = append(argsRows, statusFilter)
+		args = append(args, statusFilter)
+		clause := fmt.Sprintf(` AND r.status = $%d`, len(args))
+		qCount += clause
+		qRows += clause
+	}
+	if facilityIDFilter != "" {
+		args = append(args, facilityIDFilter)
+		clause := fmt.Sprintf(` AND r.facility_id = $%d`, len(args))
+		qCount += clause
+		qRows += clause
 	}
 
 	var total int64
-	if err := h.db.QueryRow(r.Context(), qCount, argsCount...).Scan(&total); err != nil {
+	if err := h.db.QueryRow(r.Context(), qCount, args...).Scan(&total); err != nil {
 		httpx.Fail(w, err)
 		return
 	}
 
-	limitIdx := len(argsRows) + 1
-	offsetIdx := len(argsRows) + 2
+	limitIdx := len(args) + 1
+	offsetIdx := len(args) + 2
 	qRows += fmt.Sprintf(` ORDER BY r.created_at DESC LIMIT $%d OFFSET $%d`, limitIdx, offsetIdx)
-	argsRows = append(argsRows, size, httpx.Offset(page, size))
+	argsRows := append(append([]any{}, args...), size, httpx.Offset(page, size))
 
 	rows, err := h.db.Query(r.Context(), qRows, argsRows...)
 	if err != nil {
@@ -182,6 +194,7 @@ func (h *Handler) adminCreate(w http.ResponseWriter, r *http.Request) {
 	if req.Rating < 1 || req.Rating > 5 {
 		e = append(e, "rating must be between 1 and 5")
 	}
+	validateReviewTitle(req.Title, &e)
 	if len(e) > 0 {
 		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
 		return
@@ -216,6 +229,11 @@ func (h *Handler) adminCreate(w http.ResponseWriter, r *http.Request) {
 		 RETURNING id`,
 		req.FacilityID, author, req.Rating, req.Title, req.Comment).Scan(&id)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			response.Error(w, http.StatusNotFound, "Facility or user not found", "NOT_FOUND")
+			return
+		}
 		httpx.Fail(w, err)
 		return
 	}
@@ -243,9 +261,13 @@ func (h *Handler) adminUpdate(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &req) {
 		return
 	}
+	var e validate.Errors
 	if req.Rating < 1 || req.Rating > 5 {
-		response.Error(w, http.StatusBadRequest,
-			"rating must be between 1 and 5", "VALIDATION_ERROR")
+		e = append(e, "rating must be between 1 and 5")
+	}
+	validateReviewTitle(req.Title, &e)
+	if len(e) > 0 {
+		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
 		return
 	}
 
@@ -258,13 +280,19 @@ func (h *Handler) adminUpdate(w http.ResponseWriter, r *http.Request) {
 
 	// facility_id comes back from the row: the rating average has to be
 	// recomputed for the facility the review actually belongs to, not one the
-	// caller names.
+	// caller names. Omitted title/comment preserve existing values.
 	var facilityID string
+	var savedTitle, savedComment *string
 	err = tx.QueryRow(r.Context(),
-		`UPDATE reviews SET rating = $2, title = $3, comment = $4,
-		    updated_at = CURRENT_TIMESTAMP
+		`UPDATE reviews
+		    SET rating = $2,
+		        title = CASE WHEN $3::boolean THEN $4 ELSE title END,
+		        comment = CASE WHEN $5::boolean THEN $6 ELSE comment END,
+		        updated_at = CURRENT_TIMESTAMP
 		 WHERE id = $1 AND is_deleted = FALSE
-		 RETURNING facility_id`, id, req.Rating, req.Title, req.Comment).Scan(&facilityID)
+		 RETURNING facility_id, title, comment`,
+		id, req.Rating, req.Title != nil, req.Title, req.Comment != nil, req.Comment).
+		Scan(&facilityID, &savedTitle, &savedComment)
 	if errors.Is(err, pgx.ErrNoRows) {
 		response.Error(w, http.StatusNotFound, "Review not found", "REVIEW_NOT_FOUND")
 		return
@@ -283,7 +311,7 @@ func (h *Handler) adminUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	response.OK(w, "Review updated successfully", map[string]any{
 		"id": id, "facilityId": facilityID, "rating": req.Rating,
-		"title": req.Title, "comment": req.Comment,
+		"title": savedTitle, "comment": savedComment,
 	})
 }
 

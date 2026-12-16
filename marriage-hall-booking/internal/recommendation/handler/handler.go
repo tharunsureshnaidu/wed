@@ -36,7 +36,7 @@ func (h *Handler) GetRecommendations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lat, err := strconv.ParseFloat(latStr, 64)
-	if err != nil || lat < -90 || lat > 90 {
+	if err != nil || !(lat >= -90 && lat <= 90) {
 		response.Error(w, http.StatusBadRequest, "Invalid latitude", "VALIDATION_ERROR")
 		return
 	}
@@ -48,7 +48,7 @@ func (h *Handler) GetRecommendations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lng, err := strconv.ParseFloat(lngStr, 64)
-	if err != nil || lng < -180 || lng > 180 {
+	if err != nil || !(lng >= -180 && lng <= 180) {
 		response.Error(w, http.StatusBadRequest, "Invalid longitude", "VALIDATION_ERROR")
 		return
 	}
@@ -64,7 +64,7 @@ func (h *Handler) GetRecommendations(w http.ResponseWriter, r *http.Request) {
 	radiusKm := 50.0
 	if radStr := q.Get("radiusKm"); radStr != "" {
 		rVal, err := strconv.ParseFloat(radStr, 64)
-		if err != nil || rVal <= 0 || rVal > 500 {
+		if err != nil || !(rVal > 0 && rVal <= 500) {
 			response.Error(w, http.StatusBadRequest, "Invalid radiusKm", "VALIDATION_ERROR")
 			return
 		}

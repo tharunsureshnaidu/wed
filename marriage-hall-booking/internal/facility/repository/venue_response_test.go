@@ -354,3 +354,59 @@ func TestVenueResponseCoverImageScenarios(t *testing.T) {
 		}
 	})
 }
+
+func TestApplyAdminDiscountSummary(t *testing.T) {
+	t.Run("Preserves coupon code when facility discount gives higher amount", func(t *testing.T) {
+		price := 125000.0
+		facPct := 15.0
+		maxD := 5000.0
+		f := &Facility{
+			ID:              "ramesh-grand",
+			Name:            "Ramesh Grand Premium Palace",
+			StartingPrice:   &price,
+			BasePricePerDay: &price,
+			DiscountPercent: &facPct,
+		}
+
+		applyAdminDiscountSummary(f, []applicableCoupon{
+			{
+				code:          "ALLHALLSDIWALI",
+				discountType:  "PERCENT",
+				discountValue: 10,
+				maxDiscount:   &maxD,
+			},
+		})
+
+		if f.AdminDiscountCouponCode == nil || *f.AdminDiscountCouponCode != "ALLHALLSDIWALI" {
+			t.Fatalf("expected AdminDiscountCouponCode 'ALLHALLSDIWALI', got %v", f.AdminDiscountCouponCode)
+		}
+		if f.AdminDiscountPrice == nil || *f.AdminDiscountPrice != 18750 {
+			t.Fatalf("expected AdminDiscountPrice 18750, got %v", f.AdminDiscountPrice)
+		}
+		if f.AdminDiscountPercentage == nil || *f.AdminDiscountPercentage != 15 {
+			t.Fatalf("expected AdminDiscountPercentage 15, got %v", f.AdminDiscountPercentage)
+		}
+	})
+
+	t.Run("Uses facility discount with nil coupon code when no coupon applies", func(t *testing.T) {
+		price := 100000.0
+		facPct := 12.0
+		f := &Facility{
+			ID:              "fac-only",
+			StartingPrice:   &price,
+			DiscountPercent: &facPct,
+		}
+
+		applyAdminDiscountSummary(f, nil)
+
+		if f.AdminDiscountCouponCode != nil {
+			t.Fatalf("expected nil AdminDiscountCouponCode, got %v", *f.AdminDiscountCouponCode)
+		}
+		if f.AdminDiscountPrice == nil || *f.AdminDiscountPrice != 12000 {
+			t.Fatalf("expected AdminDiscountPrice 12000, got %v", f.AdminDiscountPrice)
+		}
+		if f.AdminDiscountPercentage == nil || *f.AdminDiscountPercentage != 12 {
+			t.Fatalf("expected AdminDiscountPercentage 12, got %v", f.AdminDiscountPercentage)
+		}
+	})
+}

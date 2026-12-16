@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/faq/sanitizer"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/privacypolicy/repository"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/apperr"
 )
@@ -34,7 +35,8 @@ func New(repo repository.Repository, db *pgxpool.Pool) *Service {
 }
 
 func (s *Service) Create(ctx context.Context, req CreateRequest, userID *int64) (*repository.PrivacyPolicy, error) {
-	if err := s.validateFields(req.Title, req.Content, req.Version); err != nil {
+	cleanContent, err := s.validateAndSanitize(req.Title, req.Content, req.Version)
+	if err != nil {
 		return nil, err
 	}
 
@@ -48,7 +50,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest, userID *int64) 
 
 	policy := &repository.PrivacyPolicy{
 		Title:     strings.TrimSpace(req.Title),
-		Content:   req.Content, // Raw HTML preserved exactly as received
+		Content:   cleanContent,
 		Version:   strings.TrimSpace(req.Version),
 		Status:    "INACTIVE",
 		CreatedBy: userID,
@@ -56,6 +58,9 @@ func (s *Service) Create(ctx context.Context, req CreateRequest, userID *int64) 
 	}
 
 	if err := s.repo.Create(ctx, policy); err != nil {
+		if errors.Is(err, repository.ErrVersionConflict) {
+			return nil, apperr.Conflict("VERSION_EXISTS", "A privacy policy with this version already exists")
+		}
 		return nil, apperr.Internal("DB_ERROR", "Failed to create privacy policy")
 	}
 
@@ -66,7 +71,8 @@ func (s *Service) Update(ctx context.Context, id int64, req UpdateRequest, userI
 	if id <= 0 {
 		return nil, apperr.BadRequest("INVALID_ID", "Invalid privacy policy ID")
 	}
-	if err := s.validateFields(req.Title, req.Content, req.Version); err != nil {
+	cleanContent, err := s.validateAndSanitize(req.Title, req.Content, req.Version)
+	if err != nil {
 		return nil, err
 	}
 
@@ -78,10 +84,13 @@ func (s *Service) Update(ctx context.Context, id int64, req UpdateRequest, userI
 		return nil, apperr.Conflict("VERSION_EXISTS", "A privacy policy with this version already exists")
 	}
 
-	policy, err := s.repo.Update(ctx, id, strings.TrimSpace(req.Title), req.Content, strings.TrimSpace(req.Version), userID)
+	policy, err := s.repo.Update(ctx, id, strings.TrimSpace(req.Title), cleanContent, strings.TrimSpace(req.Version), userID)
 	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
 			return nil, apperr.New(404, "NOT_FOUND", "Privacy Policy not found")
+		}
+		if errors.Is(err, repository.ErrVersionConflict) {
+			return nil, apperr.Conflict("VERSION_EXISTS", "A privacy policy with this version already exists")
 		}
 		return nil, apperr.Internal("DB_ERROR", "Failed to update privacy policy")
 	}
@@ -159,29 +168,36 @@ func (s *Service) Deactivate(ctx context.Context, id int64, userID *int64) (*rep
 		if errors.Is(err, repository.ErrNotFound) {
 			return nil, apperr.New(404, "NOT_FOUND", "Privacy Policy not found")
 		}
+		if errors.Is(err, repository.ErrNoActivePolicy) {
+			return nil, apperr.Conflict("LAST_ACTIVE_POLICY", repository.ErrNoActivePolicy.Error())
+		}
 		return nil, apperr.Internal("DB_ERROR", "Failed to deactivate privacy policy")
 	}
 	return policy, nil
 }
 
-func (s *Service) validateFields(title, content, version string) error {
+func (s *Service) validateAndSanitize(title, content, version string) (string, error) {
 	if strings.TrimSpace(title) == "" {
-		return apperr.BadRequest("INVALID_TITLE", "Title is required and cannot be empty")
+		return "", apperr.BadRequest("INVALID_TITLE", "Title is required and cannot be empty")
 	}
 	if len(title) > 255 {
-		return apperr.BadRequest("INVALID_TITLE", "Title must be at most 255 characters")
+		return "", apperr.BadRequest("INVALID_TITLE", "Title must be at most 255 characters")
 	}
 
 	if strings.TrimSpace(content) == "" {
-		return apperr.BadRequest("INVALID_CONTENT", "Content is required and cannot be empty")
+		return "", apperr.BadRequest("INVALID_CONTENT", "Content is required and cannot be empty")
+	}
+	cleanContent := sanitizer.SanitizeHTML(content)
+	if strings.TrimSpace(cleanContent) == "" {
+		return "", apperr.BadRequest("INVALID_CONTENT", "Content contains no valid content")
 	}
 
 	if strings.TrimSpace(version) == "" {
-		return apperr.BadRequest("INVALID_VERSION", "Version is required and cannot be empty")
+		return "", apperr.BadRequest("INVALID_VERSION", "Version is required and cannot be empty")
 	}
 	if len(version) > 50 {
-		return apperr.BadRequest("INVALID_VERSION", "Version must be at most 50 characters")
+		return "", apperr.BadRequest("INVALID_VERSION", "Version must be at most 50 characters")
 	}
 
-	return nil
+	return cleanContent, nil
 }

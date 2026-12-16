@@ -39,6 +39,12 @@ func (p Policy) normalized() Policy {
 	if out.AdvancePercent > 100 {
 		out.AdvancePercent = 100
 	}
+	if out.MinAdvanceAmount < 0 {
+		out.MinAdvanceAmount = 0
+	}
+	if out.MaxAdvanceAmount < 0 {
+		out.MaxAdvanceAmount = 0
+	}
 	if out.CancellationPenaltyPercent < 0 {
 		out.CancellationPenaltyPercent = 0
 	}
@@ -53,6 +59,37 @@ func (p Policy) normalized() Policy {
 	}
 	return out
 }
+
+func (p Policy) Validate() error {
+	if math.IsNaN(p.AdvancePercent) || math.IsInf(p.AdvancePercent, 0) || p.AdvancePercent < 0 || p.AdvancePercent > 100 {
+		return errInvalidPolicy("advancePercent must be between 0 and 100")
+	}
+	if math.IsNaN(p.MinAdvanceAmount) || math.IsInf(p.MinAdvanceAmount, 0) || p.MinAdvanceAmount < 0 {
+		return errInvalidPolicy("minAdvanceAmount cannot be negative")
+	}
+	if math.IsNaN(p.MaxAdvanceAmount) || math.IsInf(p.MaxAdvanceAmount, 0) || p.MaxAdvanceAmount < 0 {
+		return errInvalidPolicy("maxAdvanceAmount cannot be negative")
+	}
+	if p.MinAdvanceAmount > 0 && p.MaxAdvanceAmount > 0 && p.MinAdvanceAmount > p.MaxAdvanceAmount {
+		return errInvalidPolicy("minAdvanceAmount cannot exceed maxAdvanceAmount")
+	}
+	if math.IsNaN(p.CancellationPenaltyPercent) || math.IsInf(p.CancellationPenaltyPercent, 0) || p.CancellationPenaltyPercent < 0 || p.CancellationPenaltyPercent > 100 {
+		return errInvalidPolicy("cancellationPenaltyPercent must be between 0 and 100")
+	}
+	if p.BalanceDueHoursBeforeEvent < 0 {
+		return errInvalidPolicy("balanceDueHoursBeforeEvent cannot be negative")
+	}
+	if p.CancellationWindowHours < 0 {
+		return errInvalidPolicy("cancellationWindowHours cannot be negative")
+	}
+	return nil
+}
+
+type policyValidationError string
+
+func (e policyValidationError) Error() string { return string(e) }
+
+func errInvalidPolicy(msg string) error { return policyValidationError(msg) }
 
 func (p Policy) Normalize() Policy {
 	return p.normalized()

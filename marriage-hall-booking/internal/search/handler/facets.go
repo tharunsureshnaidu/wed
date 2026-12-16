@@ -39,7 +39,7 @@ var typeNames = map[string]string{"HALL": "Marriage hall", "HOTEL": "Hotel"}
 // slider to it. Amenities combine (a venue must have all), so their counts
 // keep every filter: each says what adding that amenity would leave.
 //
-// args are the search's 16 WHERE parameters; each query gets its own copy.
+// args are the search's 17 WHERE parameters; each query gets its own copy.
 func (h *Handler) facets(ctx context.Context, where string, args []any) (facets, error) {
 	var out facets
 	without := func(pos int, zero any, extra ...any) []any {
@@ -75,7 +75,7 @@ func (h *Handler) facets(ctx context.Context, where string, args []any) (facets,
 		codes[i] = e.Code
 	}
 	rows, err = h.db.Query(ctx, `SELECT e.code, count(*) FROM facilities f
-		CROSS JOIN unnest($17::text[]) e(code)`+where+`
+		CROSS JOIN unnest($18::text[]) e(code)`+where+`
 		  AND (EXISTS (SELECT 1 FROM facility_events fe WHERE fe.facility_id = f.id AND fe.event_code = e.code)
 		       OR NOT EXISTS (SELECT 1 FROM facility_events fe WHERE fe.facility_id = f.id))
 		GROUP BY e.code ORDER BY 2 DESC, 1`, without(9, "", codes)...)
@@ -105,7 +105,7 @@ func (h *Handler) facets(ctx context.Context, where string, args []any) (facets,
 
 	priceArgs := without(6, 0.0)
 	priceArgs[6] = 0.0 // $7, maxBudget
-	err = h.db.QueryRow(ctx, `SELECT min(f.base_price_per_day)::float8, max(f.base_price_per_day)::float8
+	err = h.db.QueryRow(ctx, `SELECT min(`+effectivePriceSQL+`)::float8, max(`+effectivePriceSQL+`)::float8
 		FROM facilities f`+where, priceArgs...).Scan(&out.Price.Min, &out.Price.Max)
 	return out, err
 }

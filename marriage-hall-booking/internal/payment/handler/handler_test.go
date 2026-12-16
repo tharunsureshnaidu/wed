@@ -451,3 +451,60 @@ func TestPaymentOrderCreateAndVerifyEndToEnd(t *testing.T) {
 		t.Fatalf("expected SUCCESS and is_paid=true once gateway reports PAID, got %+v", v2Resp.Data)
 	}
 }
+
+func TestPaymentPolicyValidationAndRefundReasonAndWebhookStatuses(t *testing.T) {
+	svc := service.New(nil, nil, "wh_secret")
+	signer, _ := jwt.NewSigner("A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4Y5z6A7b8C9d0E1f2", time.Hour)
+	h := New(svc, signer)
+	mux := http.NewServeMux()
+	h.Register(mux)
+	h.RegisterPolicyRoutes(mux)
+
+	custTok, _ := signer.Generate("c@e.com", "10", "ROLE_CUSTOMER")
+	adminTok, _ := signer.Generate("a@e.com", "1", "ROLE_SUPER_ADMIN")
+
+	// 1. Invalid UUID bookingId -> 400 (never 500)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/payment-policies?bookingId=not-a-uuid", nil)
+	req.Header.Set("Authorization", "Bearer "+custTok)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid bookingId UUID, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 2. Inverted policy bounds minAdvanceAmount > maxAdvanceAmount -> 400
+	reqPut := httptest.NewRequest(http.MethodPut, "/api/v1/payment-policies", bytes.NewReader([]byte(`{"advancePercent":25,"minAdvanceAmount":5000,"maxAdvanceAmount":1000}`)))
+	reqPut.Header.Set("Authorization", "Bearer "+adminTok)
+	recPut := httptest.NewRecorder()
+	mux.ServeHTTP(recPut, reqPut)
+	if recPut.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for minAdvanceAmount > maxAdvanceAmount, got %d (%s)", recPut.Code, recPut.Body.String())
+	}
+
+	// 3. Refund reason > 255 chars -> 400
+	longReason := string(bytes.Repeat([]byte("a"), 256))
+	reqRef := httptest.NewRequest(http.MethodPost, "/api/v1/refunds/11111111-1111-1111-1111-111111111111", bytes.NewReader([]byte(`{"amount":100,"reason":"`+longReason+`"}`)))
+	reqRef.Header.Set("Authorization", "Bearer "+adminTok)
+	recRef := httptest.NewRecorder()
+	mux.ServeHTTP(recRef, reqRef)
+	if recRef.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for refund reason > 255 chars, got %d (%s)", recRef.Code, recRef.Body.String())
+	}
+
+	// 4. VOID and FLAGGED webhook normalization + currency extraction
+	voidPayload, err := normalizeWebhookPayload([]byte(`{"data":{"order":{"order_id":"ord_v1","order_currency":"INR"},"payment":{"cf_payment_id":"cf_v1","payment_status":"VOID","payment_currency":"USD"}},"type":"PAYMENT_CHARGES_WEBHOOK"}`))
+	if err != nil {
+		t.Fatalf("unexpected error normalizing VOID payload: %v", err)
+	}
+	if voidPayload.Status != "FAILED" || voidPayload.Currency != "USD" {
+		t.Fatalf("unexpected VOID normalization: %+v", voidPayload)
+	}
+
+	flaggedPayload, err := normalizeWebhookPayload([]byte(`{"data":{"order":{"order_id":"ord_f1","order_currency":"INR"},"payment":{"cf_payment_id":"cf_f1","payment_status":"FLAGGED"}},"type":"PAYMENT_RISK_WEBHOOK"}`))
+	if err != nil {
+		t.Fatalf("unexpected error normalizing FLAGGED payload: %v", err)
+	}
+	if flaggedPayload.Status != "PENDING" || flaggedPayload.Currency != "INR" {
+		t.Fatalf("unexpected FLAGGED normalization: %+v", flaggedPayload)
+	}
+}

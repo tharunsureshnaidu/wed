@@ -12,6 +12,7 @@ import (
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/middleware"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/response"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/validate"
+	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/venuetype"
 )
 
 // RegisterInventory mounts the sub-resources of a facility: room types, packages,
@@ -167,6 +168,15 @@ func (h *Handler) createHourlyPackage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	f, err := h.repo.Get(r.Context(), facilityID)
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	if venuetype.Stored(f.Type) != venuetype.Hotel {
+		response.Error(w, http.StatusBadRequest, "Hourly booking options are only supported for hotels", "INVALID_VENUE")
+		return
+	}
 	var req hourlyPackageReq
 	if !httpx.Decode(w, r, &req) {
 		return
@@ -194,6 +204,10 @@ func (h *Handler) createHourlyPackage(w http.ResponseWriter, r *http.Request) {
 		`INSERT INTO hotel_hourly_packages (facility_id, hours, price)
 		 VALUES ($1, $2, $3)
 		 RETURNING id`, facilityID, req.Hours, req.Price).Scan(&id); err != nil {
+		if isUniqueViolation(err) {
+			response.Error(w, http.StatusConflict, "An hourly package for that duration already exists", "HOURLY_PACKAGE_EXISTS")
+			return
+		}
 		httpx.Fail(w, err)
 		return
 	}

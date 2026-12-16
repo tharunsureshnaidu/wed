@@ -318,4 +318,25 @@ func TestService_DefaultPolicyFallback(t *testing.T) {
 	if resolved.AdvancePercent != 25 {
 		t.Fatalf("expected resolved advance percent 25, got %.2f", resolved.AdvancePercent)
 	}
+
+	// Explicit 0% policy must be preserved when SetPolicy is called explicitly.
+	svc.SetPolicy(Policy{AdvancePercent: 0})
+	if got := svc.Policy().AdvancePercent; got != 0 {
+		t.Fatalf("expected explicit 0%% policy to be preserved, got %.2f", got)
+	}
+}
+
+func TestPolicyValidate_RejectsInvalidBounds(t *testing.T) {
+	if err := (Policy{MinAdvanceAmount: -1}).Validate(); err == nil {
+		t.Fatal("expected negative minAdvanceAmount to fail")
+	}
+	if err := (Policy{MaxAdvanceAmount: -1}).Validate(); err == nil {
+		t.Fatal("expected negative maxAdvanceAmount to fail")
+	}
+	if err := (Policy{MinAdvanceAmount: 5000, MaxAdvanceAmount: 1000}).Validate(); err == nil {
+		t.Fatal("expected minAdvanceAmount > maxAdvanceAmount to fail")
+	}
+	if err := (Policy{AdvancePercent: 0, MinAdvanceAmount: 0, MaxAdvanceAmount: 0}).Validate(); err != nil {
+		t.Fatalf("expected explicit 0%% policy to validate, got %v", err)
+	}
 }

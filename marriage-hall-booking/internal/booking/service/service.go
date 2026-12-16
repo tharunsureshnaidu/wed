@@ -15,7 +15,9 @@ import (
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/booking/repository"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/apperr"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/coupon"
+	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/httpx"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/logger"
+	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/validate"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/venuetype"
 )
 
@@ -66,6 +68,40 @@ type Service struct {
 	// OnBookingDecided fires when a venue owner accepts or rejects a request.
 	// The customer is waiting on that answer, so it must reach them.
 	OnBookingDecided func(ctx context.Context, b *repository.Booking, confirmed bool, reason string, actorID int64)
+	// OnRefundNeeded fires when a paid booking is cancelled by the customer or
+	// rejected by the venue/admin so the refund workflow can be initiated.
+	OnRefundNeeded func(ctx context.Context, b *repository.Booking, reason string)
+}
+
+func validateGuestAndKey(guestName, guestEmail, guestPhone *string, idempotentKey string) error {
+	var e validate.Errors
+	e.MaxLength("guestName", guestName, 100)
+	e.MaxLength("guestEmail", guestEmail, 100)
+	e.Email("guestEmail", guestEmail)
+	e.MaxLength("guestPhone", guestPhone, 20)
+	e.Phone("guestPhone", guestPhone)
+	if len([]rune(idempotentKey)) > 100 {
+		e = append(e, "idempotentKey must be at most 100 characters")
+	}
+	if len(e) > 0 {
+		return apperr.BadRequest("VALIDATION_ERROR", e.Message())
+	}
+	return nil
+}
+
+func validateUniqueUUIDs(field string, ids []string) error {
+	seen := make(map[string]bool, len(ids))
+	for _, raw := range ids {
+		id := strings.ToLower(strings.TrimSpace(raw))
+		if !httpx.ValidUUID(id) {
+			return apperr.BadRequest("VALIDATION_ERROR", field+" contains an invalid UUID")
+		}
+		if seen[id] {
+			return apperr.BadRequest("VALIDATION_ERROR", "Duplicate entry in "+field)
+		}
+		seen[id] = true
+	}
+	return nil
 }
 
 func New(repo *repository.Repo, db *pgxpool.Pool) *Service {
@@ -135,6 +171,25 @@ func (s *Service) CreateVenueBooking(ctx context.Context, userID int64, req Venu
 	if len(req.PackageIDs) > maxLines || len(req.Addons) > maxLines {
 		return nil, apperr.BadRequest("VALIDATION_ERROR", "At most 20 packages and 20 add-ons per booking")
 	}
+	if !httpx.ValidUUID(strings.TrimSpace(req.FacilityID)) {
+		return nil, apperr.BadRequest("VALIDATION_ERROR", "A valid venueId is required")
+	}
+	if err := validateUniqueUUIDs("packageIds", req.PackageIDs); err != nil {
+		return nil, err
+	}
+	addonIDs := make([]string, len(req.Addons))
+	for i, a := range req.Addons {
+		if a.Quantity <= 0 || a.Quantity > 100 {
+			return nil, apperr.BadRequest("VALIDATION_ERROR", "Add-on quantity must be between 1 and 100")
+		}
+		addonIDs[i] = a.AddonID
+	}
+	if err := validateUniqueUUIDs("addons", addonIDs); err != nil {
+		return nil, err
+	}
+	if err := validateGuestAndKey(req.GuestName, req.GuestEmail, req.GuestPhone, req.IdempotentKey); err != nil {
+		return nil, err
+	}
 
 	var basePrice, discountPct *float64
 	var facilityType string
@@ -157,54 +212,16 @@ func (s *Service) CreateVenueBooking(ctx context.Context, userID int64, req Venu
 		targetType = venuetype.API(facilityType)
 	}
 
-	// A caller that gives no end date means a single-day event. Defaulting here
-	// rather than in the HTTP handler covers every path into this service - the
-	// quote-to-booking conversion and the tests reach it directly, and a zero
-	// EndDate would otherwise be written as check_out and fail chk_dates.
 	if req.EndDate.IsZero() || req.EndDate.Before(req.EventDate) {
 		req.EndDate = req.EventDate
 	}
 
-	// The base price is per day, so a multi-day event pays for each day. Both
-	// ends are inclusive: a Friday-to-Sunday booking occupies three days.
-	days := 1
-	if !req.EndDate.IsZero() && req.EndDate.After(req.EventDate) {
-		days = int(req.EndDate.Sub(req.EventDate).Hours()/24) + 1
-	}
-	// The day rate is the discounted one the listing card shows, so checkout
-	// charges what the customer was told. It used to charge the full base
-	// price while the card advertised "15% off".
-	total, venueDiscount := 0.0, 0.0
-
-	// For hotels with hourly booking enabled, price from the matching hourly
-	// package when startTime and endTime are both provided. Fall back to the
-	// daily rate when no match is found (e.g. a regular overnight stay).
-	hourlyPriced := false
-	if facilityType == venuetype.Hotel && req.StartTime != "" && req.EndTime != "" {
-		if dur, err2 := HourlyDuration(req.StartTime, req.EndTime); err2 == nil && dur > 0 {
-			var pkgPrice float64
-			var hourlyEnabled bool
-			qErr := s.db.QueryRow(ctx,
-				`SELECT p.price
-				   FROM hotel_hourly_packages p
-				   JOIN facilities f ON f.id = p.facility_id
-				  WHERE p.facility_id = $1
-				    AND p.hours = $2
-				    AND COALESCE(f.hourly_booking_enabled, FALSE) = TRUE`,
-				req.FacilityID, dur,
-			).Scan(&pkgPrice)
-			if qErr == nil {
-				total = pkgPrice
-				hourlyEnabled = true
-				hourlyPriced = true
-			}
-			_ = hourlyEnabled
-		}
-	}
-	if !hourlyPriced && basePrice != nil {
-		rate := DayRate(*basePrice, discountPct)
-		total = rate * float64(days)
-		venueDiscount = (*basePrice - rate) * float64(days)
+	total, venueDiscount, _, _, err := ComputeVenueBasePrice(
+		ctx, s.db, req.FacilityID, facilityType, basePrice, discountPct,
+		req.EventDate, req.EndDate, req.StartTime, req.EndTime, req.SlotType, req.OverrideAmount,
+	)
+	if err != nil {
+		return nil, err
 	}
 
 	// Packages and add-ons are priced from their own rows, and must belong to
@@ -247,9 +264,9 @@ func (s *Service) CreateVenueBooking(ctx context.Context, userID int64, req Venu
 		if *req.OverrideAmount < 0 {
 			return nil, apperr.BadRequest("INVALID_AMOUNT", "Agreed amount cannot be negative")
 		}
-		// A price agreed through a quote is final: no advertised discount on
-		// top of a negotiated one.
 		total, venueDiscount = *req.OverrideAmount, 0
+	} else if total <= 0 {
+		return nil, apperr.BadRequest("PRICE_NOT_CONFIGURED", "Venue price must be positive")
 	}
 
 	codes := req.CouponCodes
@@ -473,6 +490,22 @@ func (s *Service) CreateHotelBooking(ctx context.Context, userID int64, req Hote
 	if len(req.Rooms) > maxLines {
 		return nil, apperr.BadRequest("VALIDATION_ERROR", "At most 20 room lines per booking")
 	}
+	if !httpx.ValidUUID(strings.TrimSpace(req.FacilityID)) {
+		return nil, apperr.BadRequest("VALIDATION_ERROR", "A valid hotelId is required")
+	}
+	roomIDs := make([]string, len(req.Rooms))
+	for i, room := range req.Rooms {
+		if room.Quantity <= 0 || room.Quantity > 100 {
+			return nil, apperr.BadRequest("VALIDATION_ERROR", "Room quantity must be between 1 and 100")
+		}
+		roomIDs[i] = room.RoomTypeID
+	}
+	if err := validateUniqueUUIDs("rooms", roomIDs); err != nil {
+		return nil, err
+	}
+	if err := validateGuestAndKey(req.GuestName, req.GuestEmail, req.GuestPhone, req.IdempotentKey); err != nil {
+		return nil, err
+	}
 
 	// The same live-venue rule as a hall. This path used to check nothing, so
 	// a deleted or rejected hotel was bookable by id.
@@ -506,11 +539,17 @@ func (s *Service) CreateHotelBooking(ctx context.Context, userID int64, req Hote
 		if err != nil {
 			return nil, err
 		}
+		if price <= 0 {
+			return nil, apperr.BadRequest("PRICE_NOT_CONFIGURED", "Room type price is not configured")
+		}
 		req.Rooms[i].Price = price
 		units := float64(room.Quantity) * float64(nights)
 		rate := DayRate(price, discountPct)
 		total += rate * units
 		venueDiscount += (price - rate) * units
+	}
+	if total <= 0 {
+		return nil, apperr.BadRequest("PRICE_NOT_CONFIGURED", "Hotel booking price must be positive")
 	}
 
 	codes := req.CouponCodes
@@ -632,9 +671,18 @@ func (s *Service) Get(ctx context.Context, id string, userID int64, isAdmin bool
 }
 
 func (s *Service) Cancel(ctx context.Context, id string, userID int64, isAdmin bool) error {
-	b, err := s.Get(ctx, id, userID, isAdmin)
+	b, err := s.repo.Get(ctx, id)
+	if errors.Is(err, repository.ErrNotFound) {
+		return apperr.NotFound("BOOKING_NOT_FOUND", "Booking not found")
+	}
 	if err != nil {
 		return err
+	}
+	if !isAdmin && b.UserID != userID {
+		return apperr.Forbidden("NOT_BOOKING_OWNER", "You cannot cancel this booking")
+	}
+	if !isAdmin && b.CheckOut.Before(Today()) {
+		return apperr.Conflict("BOOKING_PAST", "Past bookings cannot be cancelled")
 	}
 	// SetStatus frees the dates or rooms in the same transaction, and only on a
 	// real PENDING/CONFIRMED -> CANCELLED move, so a retried cancel frees nothing.
@@ -642,16 +690,21 @@ func (s *Service) Cancel(ctx context.Context, id string, userID int64, isAdmin b
 	if errors.Is(err, repository.ErrNotFound) {
 		return apperr.Conflict("INVALID_STATE", "Booking cannot be cancelled in its current state")
 	}
-	if err == nil && s.OnBookingCancelled != nil {
-		s.OnBookingCancelled(ctx, b, userID)
+	if err == nil {
+		if b.PaidAmount > 0 && s.OnRefundNeeded != nil {
+			s.OnRefundNeeded(context.WithoutCancel(ctx), b, "Cancelled by user")
+		}
+		if s.OnBookingCancelled != nil {
+			s.OnBookingCancelled(ctx, b, userID)
+		}
 	}
 	return err
 }
 
 // List is the "my bookings" screen. Each row carries its venue summary and
 // review state so the client renders the whole list from one response.
-func (s *Service) List(ctx context.Context, userID int64, page, size int) ([]repository.Booking, int64, error) {
-	items, total, err := s.repo.ListForUser(ctx, userID, page, size)
+func (s *Service) List(ctx context.Context, userID int64, status string, page, size int) ([]repository.Booking, int64, error) {
+	items, total, err := s.repo.ListForUser(ctx, userID, status, page, size)
 	if err != nil {
 		return nil, 0, err
 	}

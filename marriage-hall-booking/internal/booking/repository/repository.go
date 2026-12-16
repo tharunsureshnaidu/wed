@@ -188,6 +188,9 @@ func (r *Repo) GetCoupons(ctx context.Context, bookingID string) ([]BookingCoupo
 		}
 		list = append(list, bc)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return list, nil
 }
 
@@ -211,6 +214,9 @@ func (r *Repo) GetPayments(ctx context.Context, bookingID string) ([]BookingPaym
 			return nil, err
 		}
 		list = append(list, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return list, nil
 }
@@ -431,28 +437,81 @@ func (r *Repo) CreateHallBooking(ctx context.Context, in HallBookingInput) (*Boo
 			return nil, err
 		}
 		var clash bool
-		if err := tx.QueryRow(ctx,
-			`SELECT EXISTS (SELECT 1 FROM hall_availability
-			  WHERE facility_id = $1 AND date = $2 AND status = 'BOOKED'
-			    AND (slot_type = 'FULL_DAY' OR $3 = 'FULL_DAY'))`,
-			in.FacilityID, d, in.SlotType).Scan(&clash); err != nil {
-			return nil, err
-		}
-		if clash {
-			return nil, ErrSlotTaken
-		}
-		tag, err := tx.Exec(ctx,
-			`INSERT INTO hall_availability (facility_id, date, slot_type, status, booking_id)
-			 VALUES ($1, $2, $3, 'BOOKED', $4)
-			 ON CONFLICT (facility_id, date, slot_type) DO UPDATE
-			    SET status = 'BOOKED', booking_id = $4, updated_at = CURRENT_TIMESTAMP
-			 WHERE hall_availability.status = 'AVAILABLE'`,
-			in.FacilityID, d, in.SlotType, bookingID)
-		if err != nil {
-			return nil, err
-		}
-		if tag.RowsAffected() == 0 {
-			return nil, ErrSlotTaken
+		if in.SlotType == "HOURLY" {
+			// Check FULL_DAY booked/blocked, HOURLY blocked, half-day overlap with requested [startTime, endTime],
+			// and active HOURLY bookings overlapping in time.
+			if err := tx.QueryRow(ctx,
+				`SELECT EXISTS (
+					SELECT 1 FROM hall_availability
+					 WHERE facility_id = $1 AND date = $2
+					   AND (
+					     (status IN ('BOOKED', 'BLOCKED') AND slot_type = 'FULL_DAY')
+					     OR (status = 'BLOCKED' AND slot_type = 'HOURLY')
+					     OR (status IN ('BOOKED', 'BLOCKED') AND slot_type = 'MORNING' AND NULLIF($3, '')::time < '12:00'::time)
+					     OR (status IN ('BOOKED', 'BLOCKED') AND slot_type = 'EVENING' AND NULLIF($4, '')::time > '12:00'::time)
+					   )
+				) OR EXISTS (
+					SELECT 1 FROM bookings
+					 WHERE target_id = $1 AND is_deleted = FALSE
+					   AND status IN ('PENDING', 'CONFIRMED')
+					   AND check_in <= $2 AND check_out >= $2
+					   AND id <> $5
+					   AND slot_type = 'HOURLY'
+					   AND start_time IS NOT NULL AND end_time IS NOT NULL
+					   AND NULLIF($3, '')::time IS NOT NULL AND NULLIF($4, '')::time IS NOT NULL
+					   AND start_time < NULLIF($4, '')::time AND end_time > NULLIF($3, '')::time
+				)`,
+				in.FacilityID, d, in.StartTime, in.EndTime, bookingID).Scan(&clash); err != nil {
+				return nil, err
+			}
+			if clash {
+				return nil, ErrSlotTaken
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO hall_availability (facility_id, date, slot_type, status, booking_id)
+				 VALUES ($1, $2, 'HOURLY', 'BOOKED', $3)
+				 ON CONFLICT (facility_id, date, slot_type) DO NOTHING`,
+				in.FacilityID, d, bookingID); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := tx.QueryRow(ctx,
+				`SELECT EXISTS (
+					SELECT 1 FROM hall_availability
+					 WHERE facility_id = $1 AND date = $2 AND status IN ('BOOKED', 'BLOCKED')
+					   AND (slot_type = 'FULL_DAY' OR $3 = 'FULL_DAY' OR slot_type = $3)
+				) OR EXISTS (
+					SELECT 1 FROM bookings
+					 WHERE target_id = $1 AND is_deleted = FALSE
+					   AND status IN ('PENDING', 'CONFIRMED')
+					   AND check_in <= $2 AND check_out >= $2
+					   AND id <> $4
+					   AND slot_type = 'HOURLY'
+					   AND (
+					     $3 = 'FULL_DAY'
+					     OR ($3 = 'MORNING' AND start_time < '12:00'::time)
+					     OR ($3 = 'EVENING' AND end_time > '12:00'::time)
+					   )
+				)`,
+				in.FacilityID, d, in.SlotType, bookingID).Scan(&clash); err != nil {
+				return nil, err
+			}
+			if clash {
+				return nil, ErrSlotTaken
+			}
+			tag, err := tx.Exec(ctx,
+				`INSERT INTO hall_availability (facility_id, date, slot_type, status, booking_id)
+				 VALUES ($1, $2, $3, 'BOOKED', $4)
+				 ON CONFLICT (facility_id, date, slot_type) DO UPDATE
+				    SET status = 'BOOKED', booking_id = $4, updated_at = CURRENT_TIMESTAMP
+				 WHERE hall_availability.status = 'AVAILABLE'`,
+				in.FacilityID, d, in.SlotType, bookingID)
+			if err != nil {
+				return nil, err
+			}
+			if tag.RowsAffected() == 0 {
+				return nil, ErrSlotTaken
+			}
 		}
 	}
 
@@ -799,16 +858,20 @@ func releaseInventory(ctx context.Context, tx pgx.Tx, id string) error {
 	return nil
 }
 
-func (r *Repo) ListForUser(ctx context.Context, userID int64, page, size int) ([]Booking, int64, error) {
+func (r *Repo) ListForUser(ctx context.Context, userID int64, status string, page, size int) ([]Booking, int64, error) {
 	var total int64
 	if err := r.db.QueryRow(ctx,
-		`SELECT count(*) FROM bookings WHERE user_id = $1 AND is_deleted = FALSE`,
-		userID).Scan(&total); err != nil {
+		`SELECT count(*) FROM bookings
+		  WHERE user_id = $1 AND is_deleted = FALSE
+		    AND ($2 = '' OR UPPER(status) = UPPER($2))`,
+		userID, status).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	rows, err := r.db.Query(ctx,
-		`SELECT `+cols+` FROM bookings WHERE user_id = $1 AND is_deleted = FALSE
-		 ORDER BY created_at DESC LIMIT $2 OFFSET $3`, userID, size, httpx.Offset(page, size))
+		`SELECT `+cols+` FROM bookings
+		  WHERE user_id = $1 AND is_deleted = FALSE
+		    AND ($2 = '' OR UPPER(status) = UPPER($2))
+		  ORDER BY created_at DESC LIMIT $3 OFFSET $4`, userID, status, size, httpx.Offset(page, size))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -881,7 +944,9 @@ func (r *Repo) ListForOwner(ctx context.Context, ownerID int64, status string, p
 func (r *Repo) ExpireHolds(ctx context.Context) ([]string, error) {
 	rows, err := r.db.Query(ctx,
 		`SELECT id FROM bookings
-		 WHERE status = 'PENDING' AND expires_at IS NOT NULL AND expires_at < CURRENT_TIMESTAMP`)
+		 WHERE status = 'PENDING' AND expires_at IS NOT NULL AND expires_at < CURRENT_TIMESTAMP
+		 ORDER BY expires_at ASC
+		 LIMIT 500`)
 	if err != nil {
 		return nil, err
 	}

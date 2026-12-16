@@ -23,8 +23,10 @@ import (
 // Nothing is written and no slot is held - availability is reported as it
 // stands at this moment and can change before the booking is made.
 const (
-	serviceFeeRate = 0.02 // 2% platform fee
-	gstRate        = 0.18 // 18% GST on the hall price and fee
+	// Checkout charges zero platform fee and zero GST on top of the venue/coupon
+	// price; quote mirrors that exact amount so preview === final totalAmount.
+	serviceFeeRate = 0.0
+	gstRate        = 0.0
 )
 
 type quoteReq struct {
@@ -117,6 +119,23 @@ func (h *Handler) quote(w http.ResponseWriter, r *http.Request) {
 			endTime = et
 		}
 	}
+	if len(req.PackageIDs) > 20 {
+		e = append(e, "At most 20 packages per booking")
+	} else {
+		seenPkg := make(map[string]bool, len(req.PackageIDs))
+		for _, pid := range req.PackageIDs {
+			np := strings.ToLower(strings.TrimSpace(pid))
+			if !httpx.ValidUUID(np) {
+				e = append(e, "packageIds contains an invalid UUID")
+				break
+			}
+			if seenPkg[np] {
+				e = append(e, "packageIds contains duplicate IDs")
+				break
+			}
+			seenPkg[np] = true
+		}
+	}
 	if len(e) > 0 {
 		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
 		return
@@ -151,39 +170,14 @@ func (h *Handler) quote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	days := int(end.Sub(start).Hours()/24) + 1
-	if days < 1 {
-		days = 1
-	}
-	// The same day rate the booking charges: after the venue's advertised
-	// discount.
-	hallPrice, venueDiscount := 0.0, 0.0
-
-	// For hotels with hourly booking enabled, price from the matching hourly
-	// package when startTime and endTime are both provided.
-	hourlyPriced := false
-	if facType == venuetype.Hotel && startTime != "" && endTime != "" {
-		if dur, err2 := service.HourlyDuration(startTime, endTime); err2 == nil && dur > 0 {
-			var pkgPrice float64
-			qErr := h.svc.Pool().QueryRow(r.Context(),
-				`SELECT p.price
-				   FROM hotel_hourly_packages p
-				   JOIN facilities f ON f.id = p.facility_id
-				  WHERE p.facility_id = $1
-				    AND p.hours = $2
-				    AND COALESCE(f.hourly_booking_enabled, FALSE) = TRUE`,
-				facilityID, dur,
-			).Scan(&pkgPrice)
-			if qErr == nil {
-				hallPrice = pkgPrice
-				hourlyPriced = true
-			}
-		}
-	}
-	if !hourlyPriced && basePrice != nil {
-		rate := service.DayRate(*basePrice, discountPct)
-		hallPrice = rate * float64(days)
-		venueDiscount = (*basePrice - rate) * float64(days)
+	// Use the same pricing engine as CreateVenueBooking so quote === checkout.
+	hallPrice, venueDiscount, days, _, priceErr := service.ComputeVenueBasePrice(
+		r.Context(), h.svc.Pool(), facilityID, facType, basePrice, discountPct,
+		start, end, startTime, endTime, req.SlotType, nil,
+	)
+	if priceErr != nil {
+		httpx.Fail(w, priceErr)
+		return
 	}
 
 	// Packages must belong to this hall, the same rule the booking applies -
@@ -202,6 +196,10 @@ func (h *Handler) quote(w http.ResponseWriter, r *http.Request) {
 		}
 		packages = append(packages, map[string]any{"id": id, "name": pname, "price": price})
 		hallPrice += price
+	}
+	if hallPrice <= 0 {
+		response.Error(w, http.StatusBadRequest, "Venue price is not configured", "PRICE_NOT_CONFIGURED")
+		return
 	}
 
 	// The coupons come off after the venue discount and before fee and tax, in
@@ -272,14 +270,11 @@ func (h *Handler) quote(w http.ResponseWriter, r *http.Request) {
 	taxes := round2((hallPrice + serviceFee) * gstRate)
 	total := round2(hallPrice + serviceFee + taxes)
 
-	// Availability as it stands now. Every date in the range must be free.
-	available := true
-	if err := h.svc.Pool().QueryRow(r.Context(),
-		`SELECT NOT EXISTS (
-		   SELECT 1 FROM hall_availability
-		    WHERE facility_id = $1 AND slot_type = $2
-		      AND date BETWEEN $3 AND $4 AND status <> 'AVAILABLE')`,
-		facilityID, slot, start, end).Scan(&available); err != nil {
+	// Availability as it stands now using the exact hotel/hall rules enforced at checkout.
+	available, err := service.CheckVenueQuoteAvailability(
+		r.Context(), h.svc.Pool(), facilityID, facType, start, end, slot, startTime, endTime,
+	)
+	if err != nil {
 		httpx.Fail(w, err)
 		return
 	}

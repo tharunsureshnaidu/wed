@@ -32,8 +32,9 @@ x-app: &app
     REDIS_ADDR: valkey:6379
     KAFKA_BROKERS: kafka:29092
   volumes:
-    # Shared: the API spools uploads to uploads/spool and the worker ships them.
+    # Shared: the API writes uploads and spools pending media outside /uploads; worker drains /spool.
     - uploads:/app/uploads
+    - spool:/app/spool
   restart: unless-stopped
   # The API drains requests for up to 10s and the publisher flushes in-flight
   # events for up to 40s more; docker's default 10s would SIGKILL mid-flush.
@@ -47,7 +48,7 @@ services:
       POSTGRES_DB: venue
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-    ports: ["${PG_PORT:-5432}:5432"]
+    ports: ["127.0.0.1:${PG_PORT:-5432}:5432"]
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres", "-d", "venue"]
@@ -56,7 +57,9 @@ services:
 
   valkey:
     image: valkey/valkey:8-alpine
-    ports: ["${VALKEY_PORT:-6379}:6379"]
+    command: ["valkey-server", "--appendonly", "yes"]
+    ports: ["127.0.0.1:${VALKEY_PORT:-6379}:6379"]
+    volumes: [valkeydata:/data]
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]
       interval: 2s
@@ -79,7 +82,7 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
-    ports: ["${KAFKA_PORT:-9092}:9092"]
+    ports: ["127.0.0.1:${KAFKA_PORT:-9092}:9092"]
     volumes: [kafkadata:/var/lib/kafka/data]
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:29092 >/dev/null 2>&1"]
@@ -88,7 +91,7 @@ services:
 
   api:
     <<: *app
-    ports: ["${API_PORT:-8080}:8080"]
+    ports: ["${API_BIND:-127.0.0.1}:${API_PORT:-8080}:8080"]
     depends_on:
       postgres: { condition: service_healthy }
       valkey: { condition: service_healthy }
@@ -112,5 +115,7 @@ services:
 
 volumes:
   pgdata:
+  valkeydata:
   kafkadata:
   uploads:
+  spool:
