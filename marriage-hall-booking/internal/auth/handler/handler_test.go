@@ -509,6 +509,32 @@ func TestGoogleLoginHandler(t *testing.T) {
 			t.Fatalf("expected user email %q, got %q", email, resp.Data.User.Email)
 		}
 	})
+
+	t.Run("accepts id_token snake_case field", func(t *testing.T) {
+		email := strings.ToLower(t.Name()) + "@handler.local"
+		pool.Exec(ctx, `DELETE FROM users WHERE email = $1`, email)
+		t.Cleanup(func() {
+			pool.Exec(ctx, `DELETE FROM users WHERE email = $1`, email)
+		})
+
+		svc.SetGoogleVerifier(&mockGoogleVerifier{
+			verifyFunc: func(ctx context.Context, idToken string) (*service.GoogleClaims, error) {
+				return &service.GoogleClaims{
+					Subject:       "sub_handler_snake_123",
+					Email:         email,
+					EmailVerified: true,
+					Name:          "Snake Token User",
+				}, nil
+			},
+		})
+
+		body, _ := json.Marshal(map[string]string{"id_token": "valid_snake_token"})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/auth/google", bytes.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for id_token, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
 }
 
 func TestAuthHandler_RejectsPasswordResetResendAndOver72BytePassword(t *testing.T) {
