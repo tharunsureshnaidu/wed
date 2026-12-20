@@ -168,6 +168,27 @@ func (s *OtpService) Verify(ctx context.Context, target string, t domain.OtpType
 	if err != nil {
 		return err
 	}
+	return s.verifyRow(ctx, otp, raw)
+}
+
+// VerifyForUser consumes the newest OTP for (userID, target, type), ensuring
+// codes issued for an authenticated user cannot be consumed by another account.
+func (s *OtpService) VerifyForUser(ctx context.Context, userID int64, target string, t domain.OtpType, raw string) error {
+	target = strings.ToLower(strings.TrimSpace(target))
+	otp, err := s.repo.LatestOtpForUser(ctx, userID, target, t)
+	if errors.Is(err, repository.ErrNotFound) {
+		return apperr.BadRequest("OTP_NOT_FOUND", "No OTP found.")
+	}
+	if err != nil {
+		return err
+	}
+	if otp.UserID == nil || *otp.UserID != userID {
+		return apperr.BadRequest("OTP_NOT_FOUND", "No OTP found.")
+	}
+	return s.verifyRow(ctx, otp, raw)
+}
+
+func (s *OtpService) verifyRow(ctx context.Context, otp *domain.Otp, raw string) error {
 	if otp.Verified {
 		return apperr.BadRequest("OTP_ALREADY_USED", "OTP has already been used or invalidated.")
 	}
@@ -190,4 +211,17 @@ func (s *OtpService) Verify(ctx context.Context, target string, t domain.OtpType
 		return apperr.BadRequest("INVALID_OTP", "Invalid OTP")
 	}
 	return nil
+}
+
+// RequestPhoneChange issues an isolated PHONE_CHANGE OTP bound to userID.
+func (s *OtpService) RequestPhoneChange(ctx context.Context, userID int64, phone, ip string) (int, int, error) {
+	if _, err := s.Generate(ctx, &userID, phone, domain.OtpPhoneChange, ip); err != nil {
+		return 0, 0, err
+	}
+	return int(otpExpiry.Seconds()), int(otpCooldown.Seconds()), nil
+}
+
+// VerifyPhoneChange consumes the user-bound PHONE_CHANGE OTP for phone.
+func (s *OtpService) VerifyPhoneChange(ctx context.Context, userID int64, phone, code string) error {
+	return s.VerifyForUser(ctx, userID, phone, domain.OtpPhoneChange, code)
 }

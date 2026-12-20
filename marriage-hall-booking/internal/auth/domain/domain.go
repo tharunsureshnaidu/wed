@@ -16,6 +16,7 @@ type OtpType string
 const (
 	OtpEmailVerification OtpType = "EMAIL_VERIFICATION"
 	OtpPhoneVerification OtpType = "PHONE_VERIFICATION"
+	OtpPhoneChange       OtpType = "PHONE_CHANGE"
 	OtpPasswordReset     OtpType = "PASSWORD_RESET"
 	OtpLogin2FA          OtpType = "LOGIN_2FA"
 )

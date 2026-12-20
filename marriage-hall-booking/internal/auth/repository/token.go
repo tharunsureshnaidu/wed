@@ -39,6 +39,24 @@ func (r *Repo) LatestOtp(ctx context.Context, target string, t domain.OtpType) (
 	return &o, err
 }
 
+// LatestOtpForUser scopes OTP lookup to the requesting authenticated user so
+// one account can never consume a code issued for another user.
+func (r *Repo) LatestOtpForUser(ctx context.Context, userID int64, target string, t domain.OtpType) (*domain.Otp, error) {
+	norm := normOtpTarget(target)
+	var o domain.Otp
+	err := r.db.QueryRow(ctx,
+		`SELECT id, user_id, otp_code, otp_type, target, expires_at, verified, attempt_count, created_at
+		 FROM otp_verification
+		 WHERE LOWER(TRIM(target)) = $1 AND otp_type = $2 AND user_id = $3
+		 ORDER BY id DESC LIMIT 1`, norm, t, userID).
+		Scan(&o.ID, &o.UserID, &o.OtpCode, &o.OtpType, &o.Target,
+			&o.ExpiresAt, &o.Verified, &o.AttemptCount, &o.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &o, err
+}
+
 func (r *Repo) CountOtpSince(ctx context.Context, target string, t domain.OtpType, since time.Time) (int, error) {
 	norm := normOtpTarget(target)
 	var n int

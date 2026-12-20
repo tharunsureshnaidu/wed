@@ -218,7 +218,7 @@ func (s *Service) CreateVenueBooking(ctx context.Context, userID int64, req Venu
 
 	total, venueDiscount, _, _, err := ComputeVenueBasePrice(
 		ctx, s.db, req.FacilityID, facilityType, basePrice, discountPct,
-		req.EventDate, req.EndDate, req.StartTime, req.EndTime, req.SlotType, req.OverrideAmount,
+		req.EventDate, req.EndDate, req.StartTime, req.EndTime, req.SlotType, req.RoomCount, req.OverrideAmount,
 	)
 	if err != nil {
 		return nil, err

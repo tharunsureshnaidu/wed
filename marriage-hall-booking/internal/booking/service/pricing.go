@@ -13,14 +13,26 @@ import (
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/venuetype"
 )
 
+// EffectiveHotelRoomMultiplier returns the room multiplier for pricing.
+// For marriage halls, roomCount is informational/unpriced (migration 041), so
+// the multiplier is always 1. For hotels, omitted/zero counts default to 1 room.
+func EffectiveHotelRoomMultiplier(facilityType string, roomCount *int) int {
+	if facilityType != venuetype.Hotel || roomCount == nil || *roomCount <= 0 {
+		return 1
+	}
+	return *roomCount
+}
+
 // ComputeVenueBasePrice computes the canonical day-rate or hourly-package charge
 // shared by both CreateVenueBooking and POST /api/v1/bookings/quote.
 //
-// Enforces two critical invariants:
+// Enforces three critical invariants:
 //  1. Hourly packages ONLY apply to single-day (days == 1) HOTEL stays where
 //     the slot is HOURLY (or inferred single-day time window when slotType is omitted).
 //     Multi-day hourly requests are rejected rather than billing 14 days at a 3-hour rate.
 //  2. Non-negotiated venues without a positive base price fail closed with 400 PRICE_NOT_CONFIGURED.
+//  3. For HOTEL bookings, base price (hourly package or per-night day rate) scales
+//     by roomCount (defaulting to 1). For MARRIAGE_HALL bookings, roomCount stays unpriced.
 func ComputeVenueBasePrice(
 	ctx context.Context,
 	db *pgxpool.Pool,
@@ -28,6 +40,7 @@ func ComputeVenueBasePrice(
 	basePrice, discountPct *float64,
 	startDate, endDate time.Time,
 	startTime, endTime, rawSlotType string,
+	roomCount *int,
 	overrideAmount *float64,
 ) (total, venueDiscount float64, days int, hourlyPriced bool, err error) {
 	if endDate.IsZero() || endDate.Before(startDate) {
@@ -37,6 +50,7 @@ func ComputeVenueBasePrice(
 	if days < 1 {
 		days = 1
 	}
+	roomMult := EffectiveHotelRoomMultiplier(facilityType, roomCount)
 
 	normSlot := strings.ToUpper(strings.TrimSpace(rawSlotType))
 	if normSlot == "HOURLY" {
@@ -69,7 +83,7 @@ func ComputeVenueBasePrice(
 		if pkgPrice <= 0 && overrideAmount == nil {
 			return 0, 0, days, false, apperr.BadRequest("PRICE_NOT_CONFIGURED", "Hourly package price is not configured")
 		}
-		return pkgPrice, 0, days, true, nil
+		return pkgPrice * float64(roomMult), 0, days, true, nil
 	}
 
 	if facilityType == venuetype.Hotel && days == 1 && startTime != "" && endTime != "" && normSlot == "" {
@@ -85,7 +99,7 @@ func ComputeVenueBasePrice(
 				facilityID, dur,
 			).Scan(&pkgPrice)
 			if qErr == nil && pkgPrice > 0 {
-				return pkgPrice, 0, days, true, nil
+				return pkgPrice * float64(roomMult), 0, days, true, nil
 			}
 		}
 	}
@@ -98,8 +112,9 @@ func ComputeVenueBasePrice(
 	}
 
 	rate := DayRate(*basePrice, discountPct)
-	total = rate * float64(days)
-	venueDiscount = (*basePrice - rate) * float64(days)
+	units := float64(days) * float64(roomMult)
+	total = rate * units
+	venueDiscount = (*basePrice - rate) * units
 	return total, venueDiscount, days, false, nil
 }
 

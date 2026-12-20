@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -24,9 +25,14 @@ var avatarTypes = map[string]string{
 }
 
 type Handler struct {
-	repo   *repository.Repo
-	signer *jwt.Signer
-	store  storage.Store
+	repo       *repository.Repo
+	signer     *jwt.Signer
+	store      storage.Store
+	phoneOTP   PhoneChangeOTP
+	phoneStore phoneUserStore
+
+	// OnPhoneChanged fires best-effort after a verified mobile number change commits.
+	OnPhoneChanged func(ctx context.Context, userID int64, oldPhone, newPhone string)
 }
 
 func New(repo *repository.Repo, signer *jwt.Signer) *Handler {
@@ -48,6 +54,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	get("GET /api/v1/users/me", h.get)
 	get("GET /api/v1/users/me/dashboard", h.dashboard)
 	get("PUT /api/v1/users/me", h.update)
+	get("POST /api/v1/users/me/phone/request-otp", h.requestPhoneChangeOtp)
+	get("POST /api/v1/users/me/phone/verify-otp", h.verifyPhoneChangeOtp)
 	get("POST /api/v1/users/me/avatar", h.uploadAvatar)
 	get("DELETE /api/v1/users/me/avatar", h.deleteAvatar)
 	get("DELETE /api/v1/users/me", h.delete)
