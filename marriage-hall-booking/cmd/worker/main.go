@@ -46,9 +46,12 @@ func main() {
 			logger.Fatal("refusing to start in production with an unsafe configuration",
 				"problems", len(problems))
 		}
-		for _, p := range problems {
+	for _, p := range problems {
 			logger.Warn("config (dev)", "problem", p)
 		}
+	}
+	for _, w := range cfg.NotificationWarnings() {
+		logger.Warn("notify config", "warning", w)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -353,16 +356,27 @@ func envDuration(key string, fallback time.Duration) time.Duration {
 	return d
 }
 
-// logChannels says once, at startup, which channels will really send. Without
-// it a log full of "would send" looks like a bug rather than missing config.
+// logChannels reports each channel's active provider and state once at startup.
 func logChannels(s notify.Senders, retry time.Duration) {
-	var live, stub []string
+	var live, mock, disabled, unconfigured []string
 	for _, ch := range []notify.Channel{notify.Email, notify.SMS, notify.WhatsApp, notify.Push} {
-		if s[ch].Live() {
-			live = append(live, string(ch))
-		} else {
-			stub = append(stub, string(ch))
+		desc := s[ch].Descriptor()
+		entry := fmt.Sprintf("%s(%s)", ch, desc.Provider)
+		switch {
+		case !desc.Enabled:
+			disabled = append(disabled, entry)
+		case desc.Mock:
+			mock = append(mock, entry)
+		case desc.Live:
+			live = append(live, entry)
+		default:
+			unconfigured = append(unconfigured, entry)
 		}
 	}
-	logger.Info("notify: channels ready", "live", live, "log-only", stub, "retryEvery", retry)
+	logger.Info("notify: channels ready",
+		"live", live,
+		"mock", mock,
+		"disabled", disabled,
+		"missingCredentials", unconfigured,
+		"retryEvery", retry)
 }

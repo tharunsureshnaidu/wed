@@ -42,6 +42,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 
 	// Device tokens for push. Authenticated: a token is bound to the user who
 	// registered it, so one account cannot be pushed to by another's install.
+	mux.Handle("GET /api/v1/devices", auth(http.HandlerFunc(h.listDevices)))
 	mux.Handle("POST /api/v1/devices", auth(http.HandlerFunc(h.registerDevice)))
 	mux.Handle("DELETE /api/v1/devices/{token}", auth(http.HandlerFunc(h.deleteDevice)))
 
@@ -49,10 +50,14 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	// to the caller, so an id from someone else's feed matches nothing.
 	mux.Handle("GET /api/v1/notifications", auth(http.HandlerFunc(h.list)))
 	mux.Handle("GET /api/v1/notifications/unread-count", auth(http.HandlerFunc(h.unreadCount)))
+	mux.Handle("GET /api/v1/notifications/preferences", auth(http.HandlerFunc(h.getPreferences)))
+	mux.Handle("PUT /api/v1/notifications/preferences", auth(http.HandlerFunc(h.updatePreferences)))
+	mux.Handle("PATCH /api/v1/notifications/preferences", auth(http.HandlerFunc(h.updatePreferences)))
 	// PUT (and PATCH alias): marking read is idempotent and clients may call either.
 	// read-all is registered before {id} so the literal wins the match.
 	mux.Handle("PUT /api/v1/notifications/read-all", auth(http.HandlerFunc(h.markAllRead)))
 	mux.Handle("PATCH /api/v1/notifications/read-all", auth(http.HandlerFunc(h.markAllRead)))
+	mux.Handle("GET /api/v1/notifications/{id}/deliveries", auth(http.HandlerFunc(h.listDeliveries)))
 	mux.Handle("PUT /api/v1/notifications/{id}/read", auth(http.HandlerFunc(h.markRead)))
 	mux.Handle("PATCH /api/v1/notifications/{id}/read", auth(http.HandlerFunc(h.markRead)))
 
@@ -348,4 +353,89 @@ func (h *Handler) setGeoPref(w http.ResponseWriter, r *http.Request) {
 		msg = "You will no longer receive notifications about venues near you"
 	}
 	response.OK(w, msg, nil)
+}
+
+func (h *Handler) listDevices(w http.ResponseWriter, r *http.Request) {
+	userID, _ := middleware.UserID(r.Context())
+	devices, err := h.svc.ListDevices(r.Context(), userID)
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	response.OK(w, "Registered devices retrieved", map[string]any{"devices": devices})
+}
+
+func (h *Handler) getPreferences(w http.ResponseWriter, r *http.Request) {
+	userID, _ := middleware.UserID(r.Context())
+	prefs, err := h.svc.GetPreferences(r.Context(), userID)
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	response.OK(w, "Notification preferences retrieved", prefs)
+}
+
+type preferencesPatchReq struct {
+	EmailEnabled    *bool `json:"emailEnabled"`
+	SMSEnabled      *bool `json:"smsEnabled"`
+	WhatsAppEnabled *bool `json:"whatsappEnabled"`
+	PushEnabled     *bool `json:"pushEnabled"`
+	GeoEnabled      *bool `json:"geoEnabled"`
+}
+
+func (h *Handler) updatePreferences(w http.ResponseWriter, r *http.Request) {
+	var req preferencesPatchReq
+	if !httpx.Decode(w, r, &req) {
+		return
+	}
+	if req.EmailEnabled == nil && req.SMSEnabled == nil && req.WhatsAppEnabled == nil &&
+		req.PushEnabled == nil && req.GeoEnabled == nil {
+		response.Error(w, http.StatusBadRequest, "At least one preference field is required", "VALIDATION_ERROR")
+		return
+	}
+	userID, _ := middleware.UserID(r.Context())
+	prefs, err := h.svc.GetPreferences(r.Context(), userID)
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	if req.EmailEnabled != nil {
+		prefs.EmailEnabled = *req.EmailEnabled
+	}
+	if req.SMSEnabled != nil {
+		prefs.SMSEnabled = *req.SMSEnabled
+	}
+	if req.WhatsAppEnabled != nil {
+		prefs.WhatsAppEnabled = *req.WhatsAppEnabled
+	}
+	if req.PushEnabled != nil {
+		prefs.PushEnabled = *req.PushEnabled
+	}
+	if req.GeoEnabled != nil {
+		prefs.GeoEnabled = *req.GeoEnabled
+	}
+	if err := h.svc.UpdatePreferences(r.Context(), userID, prefs); err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	response.OK(w, "Notification preferences updated", prefs)
+}
+
+func (h *Handler) listDeliveries(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !httpx.ValidUUID(id) {
+		response.Error(w, http.StatusBadRequest, "Invalid notification id", "VALIDATION_ERROR")
+		return
+	}
+	userID, _ := middleware.UserID(r.Context())
+	records, err := h.svc.GetNotificationDeliveries(r.Context(), userID, id)
+	if err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	if len(records) == 0 {
+		response.Error(w, http.StatusNotFound, "Notification not found", "NOT_FOUND")
+		return
+	}
+	response.OK(w, "Notification delivery attempts retrieved", map[string]any{"deliveries": records})
 }

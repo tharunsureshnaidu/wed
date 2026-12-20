@@ -323,6 +323,17 @@ func (s *Service) BackfillLocations(ctx context.Context) (int64, error) {
 	return s.repo.BackfillLocationsFromBookings(ctx)
 }
 
+type dispatchStore interface {
+	ClaimDue(ctx context.Context, limit, maxAttempts int, backoff time.Duration) ([]repository.Notification, error)
+	GetPreferences(ctx context.Context, userID int64) (repository.UserPreferences, error)
+	ActiveTokens(ctx context.Context, userID int64) ([]string, error)
+	DeactivateToken(ctx context.Context, token string) error
+	MarkDelivered(ctx context.Context, id, provider, externalID string, done bool) error
+	MarkMocked(ctx context.Context, id, provider, reason string) error
+	MarkSkipped(ctx context.Context, id, provider, reason string) error
+	MarkDeliveryFailed(ctx context.Context, id, provider string, attempts, maxAttempts int, cause string) error
+}
+
 // RegisterDevice records a device token for push. Idempotent: the app calls
 // this on every launch, and re-registering refreshes rather than duplicates.
 func (s *Service) RegisterDevice(ctx context.Context, userID int64, token, platform string) error {
@@ -332,6 +343,22 @@ func (s *Service) RegisterDevice(ctx context.Context, userID int64, token, platf
 // DeleteDevice deregisters a token, typically on logout.
 func (s *Service) DeleteDevice(ctx context.Context, userID int64, token string) (int64, error) {
 	return s.repo.DeleteDevice(ctx, userID, token)
+}
+
+func (s *Service) ListDevices(ctx context.Context, userID int64) ([]repository.UserDevice, error) {
+	return s.repo.ListUserDevices(ctx, userID)
+}
+
+func (s *Service) GetPreferences(ctx context.Context, userID int64) (repository.UserPreferences, error) {
+	return s.repo.GetPreferences(ctx, userID)
+}
+
+func (s *Service) UpdatePreferences(ctx context.Context, userID int64, prefs repository.UserPreferences) error {
+	return s.repo.UpdatePreferences(ctx, userID, prefs)
+}
+
+func (s *Service) GetNotificationDeliveries(ctx context.Context, userID int64, notificationID string) ([]repository.DeliveryRecord, error) {
+	return s.repo.GetNotificationDeliveries(ctx, userID, notificationID)
 }
 
 // Cancel stops chasing a booking that no longer needs an answer.
@@ -401,103 +428,186 @@ func shouldFinishAfterSend(role string, attemptsBeforeClaim, maxAttempts int) bo
 // Dispatch sends one batch of due notifications. Called on a ticker; returns
 // how many it attempted so the caller can log only when there was work.
 func (s *Service) Dispatch(ctx context.Context) (int, error) {
-	due, err := s.repo.ClaimDue(ctx, s.BatchSize, s.MaxAttempts, s.RetryEvery)
+	return s.dispatchBatch(ctx, s.repo)
+}
+
+func (s *Service) dispatchBatch(ctx context.Context, store dispatchStore) (int, error) {
+	due, err := store.ClaimDue(ctx, s.BatchSize, s.MaxAttempts, s.RetryEvery)
 	if err != nil || len(due) == 0 {
 		return 0, err
 	}
+	prefsCache := make(map[int64]repository.UserPreferences)
 	for _, n := range due {
+		if n.RecipientID != nil {
+			prefs, ok := prefsCache[*n.RecipientID]
+			if !ok {
+				loaded, perr := store.GetPreferences(ctx, *n.RecipientID)
+				if perr == nil {
+					prefs = loaded
+					prefsCache[*n.RecipientID] = loaded
+				} else {
+					logger.Warn("notify: load user preferences failed, defaulting to allow",
+						"userId", *n.RecipientID, logger.Err(perr))
+					prefs = repository.UserPreferences{
+						EmailEnabled: true, SMSEnabled: true, WhatsAppEnabled: true, PushEnabled: true, GeoEnabled: true,
+					}
+				}
+			}
+			if !prefs.AllowsChannel(n.Channel) {
+				if merr := store.MarkSkipped(ctx, n.ID, "preference", "user_preference_disabled"); merr != nil {
+					logger.Error("notify: mark skipped", logger.Err(merr))
+				}
+				logger.Info("notify: skipped by user preference", "channel", n.Channel, "userId", *n.RecipientID)
+				continue
+			}
+		}
+
 		sender := s.senders[notify.Channel(n.Channel)]
 		if sender == nil {
 			// Unknown channel is a bug, not a transient failure - retrying
 			// cannot fix it, so it goes terminal immediately.
-			_ = s.repo.MarkFailed(ctx, n.ID, s.MaxAttempts, s.MaxAttempts, "unknown channel "+n.Channel)
+			_ = store.MarkDeliveryFailed(ctx, n.ID, "unknown", s.MaxAttempts, s.MaxAttempts, "unknown channel "+n.Channel)
 			continue
 		}
+		provName := sender.Descriptor().Provider
 		subject := ""
 		if n.Subject != nil {
 			subject = *n.Subject
 		}
-		var err error
+		var res notify.SendResult
 		if notify.Channel(n.Channel) == notify.Push {
-			err = s.sendPush(ctx, sender, n, subject)
+			res, err = s.sendPush(ctx, store, sender, n, subject)
 		} else {
-			err = sender.Send(ctx, notify.Message{To: n.Destination, Subject: subject, Body: n.Body})
+			res, err = sender.Deliver(ctx, notify.Message{To: n.Destination, Subject: subject, Body: n.Body})
 		}
 		if err != nil {
-			logger.Warn("notify: send failed", "channel", n.Channel, "to", n.Destination,
+			logger.Warn("notify: send failed", "channel", n.Channel, "provider", provName, "to", n.Destination,
 				"attempt", n.Attempts, "bookingId", n.BookingID, logger.Err(err))
-			if err := s.repo.MarkFailed(ctx, n.ID, n.Attempts, s.MaxAttempts, err.Error()); err != nil {
-				logger.Error("notify: mark failed", logger.Err(err))
+			if merr := store.MarkDeliveryFailed(ctx, n.ID, provName, n.Attempts, s.MaxAttempts, err.Error()); merr != nil {
+				logger.Error("notify: mark failed", logger.Err(merr))
 			}
 			continue
 		}
-		// Customer notices complete after first delivery. Owner/admin chase
-		// notices keep retrying until acknowledged OR MaxAttempts is reached,
-		// preventing an infinite retry loop when nobody clicks ack.
-		done := shouldFinishAfterSend(n.RecipientRole, n.Attempts, s.MaxAttempts)
-		if err := s.repo.MarkSent(ctx, n.ID, done); err != nil {
-			logger.Error("notify: mark sent", logger.Err(err))
+
+		switch res.Outcome {
+		case notify.OutcomeDelivered:
+			done := shouldFinishAfterSend(n.RecipientRole, n.Attempts, s.MaxAttempts)
+			if merr := store.MarkDelivered(ctx, n.ID, res.Provider, res.ExternalID, done); merr != nil {
+				logger.Error("notify: mark delivered", logger.Err(merr))
+			}
+			logger.Info("notify: delivered", "channel", n.Channel, "provider", res.Provider,
+				"externalId", res.ExternalID, "to", n.Destination,
+				"role", n.RecipientRole, "bookingId", n.BookingID, "attempt", n.Attempts+1, "terminal", done)
+		case notify.OutcomeMocked:
+			if merr := store.MarkMocked(ctx, n.ID, res.Provider, res.Reason); merr != nil {
+				logger.Error("notify: mark mocked", logger.Err(merr))
+			}
+			logger.Info("notify: mocked (not delivered)", "channel", n.Channel, "provider", res.Provider,
+				"to", n.Destination, "bookingId", n.BookingID)
+		default:
+			reason := res.Reason
+			if reason == "" {
+				reason = "skipped"
+			}
+			if merr := store.MarkSkipped(ctx, n.ID, res.Provider, reason); merr != nil {
+				logger.Error("notify: mark skipped", logger.Err(merr))
+			}
+			logger.Info("notify: skipped (not delivered)", "channel", n.Channel, "provider", res.Provider,
+				"reason", reason, "to", n.Destination, "bookingId", n.BookingID)
 		}
-		logger.Info("notify: sent", "channel", n.Channel, "to", n.Destination,
-			"role", n.RecipientRole, "bookingId", n.BookingID, "attempt", n.Attempts+1, "terminal", done)
 	}
 	return len(due), nil
 }
 
 // sendPush fans one outbox row out to every live device the recipient has.
-//
-// A PUSH row addresses a person, not a handset: the user's device list is only
-// known at send time, and it changes as they install, reinstall and log out.
-// The row succeeds if any device accepted it - one dead phone must not keep
-// re-notifying the working one.
-//
-// Tokens FCM rejects as dead are retired here rather than retried: an
-// uninstalled app would otherwise consume the whole retry budget and never
-// succeed.
-func (s *Service) sendPush(ctx context.Context, sender notify.Sender, n repository.Notification, subject string) error {
+// Never reports a skipped/mocked push as delivered.
+func (s *Service) sendPush(ctx context.Context, store dispatchStore, sender notify.Sender, n repository.Notification, subject string) (notify.SendResult, error) {
+	prov := sender.Descriptor().Provider
 	if n.RecipientID == nil {
-		// No user behind the row (an ops address), so no devices to push to.
-		// Not an error: the other channels carry that copy.
-		return nil
+		return notify.SendResult{
+			Outcome:  notify.OutcomeSkipped,
+			Provider: prov,
+			Reason:   "no_recipient_user",
+		}, nil
 	}
-	tokens, err := s.repo.ActiveTokens(ctx, *n.RecipientID)
+	tokens, err := store.ActiveTokens(ctx, *n.RecipientID)
 	if err != nil {
-		return err
+		return notify.SendResult{}, err
 	}
 	if len(tokens) == 0 {
-		// Nobody has registered a device yet. Reported as success so the row
-		// goes terminal instead of retrying against a user who may never
-		// install the app.
-		logger.Debug("notify: no devices registered", "userId", *n.RecipientID)
-		return nil
+		logger.Debug("notify: no active devices registered", "userId", *n.RecipientID)
+		return notify.SendResult{
+			Outcome:  notify.OutcomeSkipped,
+			Provider: prov,
+			Reason:   "no_active_devices",
+		}, nil
 	}
 	data := map[string]string{"eventType": n.EventType, "subjectId": n.SubjectID}
 	if n.BookingID != "" {
 		data["bookingId"] = n.BookingID
 	}
 
-	var delivered int
+	var delivered, mocked int
+	var firstExtID, lastSkipReason string
+	firstProvider := prov
 	var lastErr error
 	for _, tok := range tokens {
-		err := sender.Send(ctx, notify.Message{
+		res, sendErr := sender.Deliver(ctx, notify.Message{
 			To: tok, Subject: subject, Body: n.Body, Data: data,
 		})
 		switch {
-		case err == nil:
-			delivered++
-		case errors.Is(err, notify.ErrTokenDead):
-			if derr := s.repo.DeactivateToken(ctx, tok); derr != nil {
+		case errors.Is(sendErr, notify.ErrTokenDead):
+			if derr := store.DeactivateToken(ctx, tok); derr != nil {
 				logger.Error("notify: deactivate token", logger.Err(derr))
 			}
 			logger.Info("notify: retired dead device token", "userId", *n.RecipientID)
+			lastSkipReason = "dead_device_token_retired"
+		case sendErr != nil:
+			lastErr = sendErr
+		case res.Outcome == notify.OutcomeDelivered:
+			delivered++
+			if firstExtID == "" {
+				firstExtID = res.ExternalID
+				firstProvider = res.Provider
+			}
+		case res.Outcome == notify.OutcomeMocked:
+			mocked++
+			firstProvider = res.Provider
 		default:
-			lastErr = err
+			if firstProvider == "" {
+				firstProvider = res.Provider
+			}
+			if res.Reason != "" {
+				lastSkipReason = res.Reason
+			}
 		}
 	}
+
 	if delivered > 0 {
-		return nil
+		return notify.SendResult{
+			Outcome:    notify.OutcomeDelivered,
+			Provider:   firstProvider,
+			ExternalID: firstExtID,
+		}, nil
 	}
-	return lastErr
+	if lastErr != nil {
+		return notify.SendResult{}, lastErr
+	}
+	if mocked > 0 {
+		return notify.SendResult{
+			Outcome:  notify.OutcomeMocked,
+			Provider: firstProvider,
+			Reason:   "mock_provider",
+		}, nil
+	}
+	if lastSkipReason == "" {
+		lastSkipReason = "skipped"
+	}
+	return notify.SendResult{
+		Outcome:  notify.OutcomeSkipped,
+		Provider: firstProvider,
+		Reason:   lastSkipReason,
+	}, nil
 }
 
 // Run drives Dispatch on a ticker until ctx is cancelled.
@@ -843,6 +953,31 @@ func (s *Service) NotifyPaymentReceived(ctx context.Context, bookingID, paymentI
 		SubjectID: paymentID,
 		UserID:    c.CustomerUserID,
 		Subject:   "Payment Received",
+		Body:      body,
+	})
+}
+
+// NotifyPaymentFailed tells the customer when an online payment attempt fails
+// or expires so they can retry before their booking hold is released.
+func (s *Service) NotifyPaymentFailed(ctx context.Context, bookingID, paymentID, reason string) error {
+	c, err := s.repo.LoadBookingContext(ctx, bookingID)
+	if err != nil {
+		return err
+	}
+	subjectID := strings.TrimSpace(paymentID)
+	if subjectID == "" {
+		subjectID = bookingID
+	}
+	body := fmt.Sprintf("Your payment for %s did not go through.", c.Facility)
+	if trimmedReason := strings.TrimSpace(reason); trimmedReason != "" {
+		body += " Reason: " + trimmedReason
+	}
+	body += fmt.Sprintf("\n\nBooking ref: %s", shortRef(bookingID))
+	return s.NotifyUser(ctx, Event{
+		Type:      "payment.failed",
+		SubjectID: subjectID,
+		UserID:    c.CustomerUserID,
+		Subject:   "Payment Failed",
 		Body:      body,
 	})
 }

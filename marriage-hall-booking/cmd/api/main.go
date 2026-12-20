@@ -83,6 +83,9 @@ func main() {
 			logger.Warn("config (dev)", "problem", p)
 		}
 	}
+	for _, w := range cfg.NotificationWarnings() {
+		logger.Warn("notify config", "warning", w)
+	}
 	ctx := context.Background()
 
 	if cfg.JWTSecret == "" {
@@ -151,10 +154,15 @@ func main() {
 		if strings.Contains(target, "@") {
 			s = otpSenders[notify.Email]
 		}
-		if !s.Live() {
-			return nil
+		res, err := s.Deliver(ctx, notify.Message{To: target, Subject: subject, Body: body})
+		if err != nil {
+			return err
 		}
-		return s.Send(ctx, notify.Message{To: target, Subject: subject, Body: body})
+		if !res.Outcome.IsDelivered() {
+			logger.Info("otp: notification not externally delivered",
+				"outcome", string(res.Outcome), "provider", res.Provider, "reason", res.Reason)
+		}
+		return nil
 	}
 	tokenSvc := authservice.NewTokenService(authRepo, signer, cfg.JWTRefreshExpiry, revoker)
 	authSvc := authservice.NewAuthService(authRepo, otpSvc, tokenSvc, cfg.ResetPasswordURL)

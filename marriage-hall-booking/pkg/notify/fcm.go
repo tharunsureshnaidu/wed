@@ -40,15 +40,25 @@ type fcmSender struct {
 	ts    oauth2.TokenSource
 }
 
-func (s *fcmSender) Live() bool { return s.projectID != "" && s.credsFile != "" }
+func (s *fcmSender) Name() string { return "fcm" }
 
-func (s *fcmSender) Send(ctx context.Context, m Message) error {
-	if !s.Live() {
-		return logOnly(Push, m)
+func (s *fcmSender) MissingConfig() []string {
+	var m []string
+	if strings.TrimSpace(s.projectID) == "" {
+		m = append(m, "FCM_PROJECT_ID")
 	}
+	if strings.TrimSpace(s.credsFile) == "" {
+		m = append(m, "FCM_CREDENTIALS_FILE")
+	}
+	return m
+}
+
+func (s *fcmSender) Live() bool { return len(s.MissingConfig()) == 0 }
+
+func (s *fcmSender) Send(ctx context.Context, m Message) (string, error) {
 	tok, err := s.accessToken(ctx)
 	if err != nil {
-		return fmt.Errorf("fcm: credentials: %w", err)
+		return "", fmt.Errorf("fcm: credentials: %w", err)
 	}
 
 	// Notification carries title/body for the OS banner; data carries the
@@ -65,7 +75,7 @@ func (s *fcmSender) Send(ctx context.Context, m Message) error {
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return "", err
 	}
 	endpoint := s.baseURL
 	if endpoint == "" {
@@ -73,22 +83,26 @@ func (s *fcmSender) Send(ctx context.Context, m Message) error {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b))
 	if err != nil {
-		return err
+		return "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := s.httpc.Do(req)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return nil
-	}
 	var buf bytes.Buffer
-	buf.ReadFrom(resp.Body)
+	_, _ = buf.ReadFrom(resp.Body)
 	body := buf.String()
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		var parsed struct {
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal([]byte(body), &parsed)
+		return parsed.Name, nil
+	}
 
 	// A dead token is reported as 404 UNREGISTERED or 400 INVALID_ARGUMENT.
 	// Distinguished from a transient failure so the caller can retire it: an
@@ -96,9 +110,9 @@ func (s *fcmSender) Send(ctx context.Context, m Message) error {
 	if resp.StatusCode == http.StatusNotFound ||
 		strings.Contains(body, "UNREGISTERED") ||
 		strings.Contains(body, "INVALID_ARGUMENT") {
-		return fmt.Errorf("%w: %s", ErrTokenDead, truncate(body, 160))
+		return "", fmt.Errorf("%w: %s", ErrTokenDead, truncate(body, 160))
 	}
-	return fmt.Errorf("fcm: %s: %s", resp.Status, truncate(body, 200))
+	return "", fmt.Errorf("fcm: %s: %s", resp.Status, truncate(body, 200))
 }
 
 func (s *fcmSender) accessToken(_ context.Context) (string, error) {

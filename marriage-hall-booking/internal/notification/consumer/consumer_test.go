@@ -29,6 +29,8 @@ func TestPermanentFailures(t *testing.T) {
 	for _, e := range []events.Envelope{
 		{Type: "no.such.topic", Payload: []byte(`{}`)},
 		{Type: events.TopicBookingCreated, Payload: []byte(`{}`)},
+		{Type: events.TopicPaymentCompleted, Payload: []byte(`{}`)},
+		{Type: events.TopicPaymentFailed, Payload: []byte(`{}`)},
 		{Type: events.TopicBookingCancelled, Payload: []byte(`"not an object"`)},
 	} {
 		if err := c.Handle(context.Background(), e); !errors.Is(err, events.ErrPermanent) {
