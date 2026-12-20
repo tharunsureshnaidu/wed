@@ -90,7 +90,15 @@ type loginReq struct {
 }
 
 type googleLoginReq struct {
-	IDToken string `json:"idToken"`
+	IDToken      string `json:"idToken"`
+	IDTokenSnake string `json:"id_token"`
+}
+
+func (r googleLoginReq) idToken() string {
+	if strings.TrimSpace(r.IDToken) != "" {
+		return strings.TrimSpace(r.IDToken)
+	}
+	return strings.TrimSpace(r.IDTokenSnake)
 }
 
 type verifyOtpReq struct {
@@ -215,14 +223,15 @@ func (h *Handler) googleLogin(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
+	idToken := req.idToken()
 	var e validate.Errors
-	e.Required("idToken", req.IDToken)
+	e.Required("idToken", idToken)
 	if len(e) > 0 {
 		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
 		return
 	}
 
-	res, err := h.svc.LoginWithGoogle(r.Context(), req.IDToken, ip(r), r.UserAgent())
+	res, err := h.svc.LoginWithGoogle(r.Context(), idToken, ip(r), r.UserAgent())
 	if err != nil {
 		fail(w, err)
 		return
