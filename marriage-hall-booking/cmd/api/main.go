@@ -270,6 +270,7 @@ func main() {
 	}
 	uh := userhandler.New(profiles, signer)
 	uh.SetMediaStore(media)
+	uh.SetPhoneChangeOTP(otpSvc)
 	uh.Register(mux)
 
 	fh := facilityhandler.New(facilities, signer, media)
@@ -297,6 +298,19 @@ func main() {
 	// has no senders wired. The feed/device/ack endpoints use it, and so does
 	// the publisher's in-process fallback below.
 	notifier := notifysvc.New(notifyrepo.New(db), nil)
+
+	uh.OnPhoneChanged = func(ctx context.Context, userID int64, _ string, newPhone string) {
+		ctx = context.WithoutCancel(ctx)
+		if err := notifier.NotifyUser(ctx, notifysvc.Event{
+			Type:      "SECURITY_PHONE_CHANGED",
+			SubjectID: strconv.FormatInt(userID, 10),
+			UserID:    userID,
+			Subject:   "Mobile number updated",
+			Body:      fmt.Sprintf("Your account mobile number was changed to %s. If this wasn't you, contact support immediately.", newPhone),
+		}); err != nil {
+			logger.Error("phone change security alert failed", "userId", userID, logger.Err(err))
+		}
+	}
 
 	// The customer is waiting on the owner's answer, so it goes straight to
 	// them. NotifyUser rather than a new topic: this needs no fan-out and no

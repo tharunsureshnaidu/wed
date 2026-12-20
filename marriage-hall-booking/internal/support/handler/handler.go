@@ -39,6 +39,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	}
 
 	mux.HandleFunc("GET /api/v1/support", h.get)
+	mux.HandleFunc("GET /api/terms-conditions", h.getTerms)
+	mux.HandleFunc("GET /api/v1/terms-conditions", h.getTerms)
 
 	// Admin edits. GET here too, because the edit form needs the audit fields
 	// the public read deliberately omits.

@@ -13,7 +13,10 @@ import (
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/venuetype"
 )
 
-var ErrNotFound = errors.New("not found")
+var (
+	ErrNotFound    = errors.New("not found")
+	ErrPhoneExists = errors.New("phone number already exists")
+)
 
 type Repo struct{ db *pgxpool.Pool }
 
@@ -138,6 +141,40 @@ func (r *Repo) UpdateAvatar(ctx context.Context, userID int64, avatarURL *string
 		`UPDATE user_profiles SET avatar_url = $2, updated_at = CURRENT_TIMESTAMP
 		 WHERE id = $1 AND is_deleted = FALSE`, userID, avatarURL)
 	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// PhoneExistsForOtherUser checks uniqueness across all user rows (including soft-deleted)
+// because the database UNIQUE constraint on users.phone_number spans every row.
+func (r *Repo) PhoneExistsForOtherUser(ctx context.Context, phone string, excludeUserID int64) (bool, error) {
+	var exists bool
+	err := r.db.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM users WHERE phone_number = $1 AND id <> $2)`,
+		phone, excludeUserID).Scan(&exists)
+	return exists, err
+}
+
+// UpdatePhoneNumber updates the authenticated user's verified phone number.
+// Returns ErrPhoneExists on a concurrent UNIQUE violation (SQLSTATE 23505).
+func (r *Repo) UpdatePhoneNumber(ctx context.Context, userID int64, phone string) error {
+	tag, err := r.db.Exec(ctx,
+		`UPDATE users
+		    SET phone_number = $2,
+		        is_phone_verified = TRUE,
+		        status = CASE WHEN status = 'PENDING_VERIFICATION' THEN 'ACTIVE' ELSE status END,
+		        updated_at = CURRENT_TIMESTAMP
+		  WHERE id = $1 AND is_deleted = FALSE`,
+		userID, phone)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return ErrPhoneExists
+		}
 		return err
 	}
 	if tag.RowsAffected() == 0 {

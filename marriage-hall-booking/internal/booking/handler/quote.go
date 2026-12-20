@@ -43,6 +43,7 @@ type quoteReq struct {
 	EventDate  string   `json:"eventDate"` // legacy single-date form
 	SlotType   string   `json:"slotType"`
 	GuestCount *int     `json:"guestCount"`
+	RoomCount  *int     `json:"roomCount"`
 	PackageIDs []string `json:"packageIds"`
 	// CouponCode is optional, priced exactly as the booking will price it.
 	CouponCode       string   `json:"couponCode"`
@@ -119,6 +120,9 @@ func (h *Handler) quote(w http.ResponseWriter, r *http.Request) {
 			endTime = et
 		}
 	}
+	if req.RoomCount != nil && (*req.RoomCount < 0 || *req.RoomCount > 1000) {
+		e = append(e, "roomCount must be between 0 and 1000")
+	}
 	if len(req.PackageIDs) > 20 {
 		e = append(e, "At most 20 packages per booking")
 	} else {
@@ -173,7 +177,7 @@ func (h *Handler) quote(w http.ResponseWriter, r *http.Request) {
 	// Use the same pricing engine as CreateVenueBooking so quote === checkout.
 	hallPrice, venueDiscount, days, _, priceErr := service.ComputeVenueBasePrice(
 		r.Context(), h.svc.Pool(), facilityID, facType, basePrice, discountPct,
-		start, end, startTime, endTime, req.SlotType, nil,
+		start, end, startTime, endTime, req.SlotType, req.RoomCount, nil,
 	)
 	if priceErr != nil {
 		httpx.Fail(w, priceErr)
@@ -303,7 +307,7 @@ func (h *Handler) quote(w http.ResponseWriter, r *http.Request) {
 		"startDate": rawStart, "endDate": rawEnd,
 		"startTime": startTime, "endTime": endTime,
 		"slotType": slot, "days": days,
-		"guestCount": req.GuestCount, "capacityPax": capacityPax,
+		"guestCount": req.GuestCount, "roomCount": req.RoomCount, "capacityPax": capacityPax,
 		"exceedsCapacity": overCapacity,
 		"packages":        packages,
 		"priceBreakdown": map[string]any{
