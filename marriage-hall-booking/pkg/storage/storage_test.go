@@ -111,3 +111,23 @@ func TestFileServerRefusesDirectories(t *testing.T) {
 		}
 	}
 }
+
+func TestS3URLForAndKeyExtraction(t *testing.T) {
+	regional := &S3{bucket: "venue-booking-public-1", region: "ap-south-2"}
+	got := regional.urlFor("venues/v1/gallery/img.jpg")
+	want := "https://venue-booking-public-1.s3.ap-south-2.amazonaws.com/venues/v1/gallery/img.jpg"
+	if got != want {
+		t.Fatalf("regional urlFor = %q, want %q", got, want)
+	}
+	if k := regional.keyFromURL(got); k != "venues/v1/gallery/img.jpg" {
+		t.Fatalf("keyFromURL(regional) = %q", k)
+	}
+	if k := regional.keyFromURL("https://venue-booking-public-1.s3.amazonaws.com/venues/v1/gallery/img.jpg"); k != "venues/v1/gallery/img.jpg" {
+		t.Fatalf("keyFromURL(legacy) = %q", k)
+	}
+
+	cdn := &S3{bucket: "venue-booking-public-1", region: "ap-south-2", cdn: "https://cdn.apnavenues.com"}
+	if got := cdn.urlFor("a.jpg"); got != "https://cdn.apnavenues.com/a.jpg" {
+		t.Fatalf("cdn urlFor = %q", got)
+	}
+}
