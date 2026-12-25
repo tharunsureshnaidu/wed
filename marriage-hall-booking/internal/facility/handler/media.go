@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"strings"
@@ -20,124 +22,332 @@ import (
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/middleware"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/response"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/storage"
-	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/validate"
 )
 
 // RegisterMedia mounts the image/video routes.
 //
-// These record URLs of files that are already hosted somewhere; there is no
-// object store configured here, so the caller supplies the URL rather than
-// uploading bytes. Swapping in a real uploader means changing these handlers
-// only - the storage, ordering and cover-image rules stay as they are.
+// POST /api/v1/facilities/{id}/media accepts one or more image/video files in a
+// single multipart/form-data request, detects each file's kind from its bytes,
+// and stores it in facility_images or facility_videos accordingly.
 func (h *Handler) RegisterMedia(mux *http.ServeMux) {
 	owner := func(fn http.HandlerFunc) http.Handler {
 		return middleware.Chain(fn, middleware.RequireAuth(h.signer),
 			middleware.RequireRole(domain.RoleHallOwner, domain.RoleAdmin, domain.RoleSuperAdmin))
 	}
-	mux.Handle("POST /api/v1/facilities/{id}/images", owner(h.addImage))
-	mux.Handle("PUT /api/v1/facilities/{id}/images/reorder", owner(h.reorderImages))
+	mux.Handle("POST /api/v1/facilities/{id}/media", owner(h.addMedia))
+	mux.Handle("PUT /api/v1/facilities/{id}/media/reorder", owner(h.reorderMedia))
 	mux.Handle("PUT /api/v1/facilities/{id}/images/{childId}/cover", owner(h.setCover))
-	mux.Handle("DELETE /api/v1/facilities/{id}/images/{childId}", owner(h.deleteImage))
-	mux.Handle("POST /api/v1/facilities/{id}/videos", owner(h.addVideo))
-	mux.Handle("PUT /api/v1/facilities/{id}/videos/reorder", owner(h.reorderVideos))
-	mux.Handle("DELETE /api/v1/facilities/{id}/videos/{childId}", owner(h.deleteVideo))
+	mux.Handle("DELETE /api/v1/facilities/{id}/media/{childId}", owner(h.deleteMedia))
 	mux.Handle("POST /api/v1/facilities/{id}/block", owner(h.block))
 	mux.Handle("POST /api/v1/facilities/{id}/unblock", owner(h.unblock))
 }
 
-type imageReq struct {
-	URL       string `json:"url"`
-	IsCover   bool   `json:"isCover"`
-	SortOrder int    `json:"sortOrder"`
+const (
+	maxMediaFiles        = 25
+	maxVideosPerRequest  = 5
+	maxMediaRequestBytes = storage.MaxVideoBytes + 50<<20 // 250 MB total multipart body cap
+)
+
+var mediaFieldNames = []string{
+	"coverImage",
+	"media",
+	"files",
+	"file",
+	"images",
+	"image",
+	"photos",
+	"videos",
+	"video",
 }
 
-func (h *Handler) addImage(w http.ResponseWriter, r *http.Request) {
+type mediaItemResp struct {
+	ID         string `json:"id"`
+	FacilityID string `json:"facilityId"`
+	Type       string `json:"type"`
+	URL        string `json:"url"`
+	IsCover    *bool  `json:"isCover,omitempty"`
+	SortOrder  int    `json:"sortOrder"`
+	Status     string `json:"status"`
+}
+
+func (h *Handler) addMedia(w http.ResponseWriter, r *http.Request) {
 	facilityID, ok := h.requireOwner(w, r)
 	if !ok {
 		return
 	}
-	// Java's POST /{id}/images is multipart with an "image" file part. The JSON
-	// {url} form is kept because it shipped and clients send it, but a real file
-	// upload is the path that stores bytes anywhere.
-	var req imageReq
-	var queued pendingUpload
-	if isMultipart(r) {
-		url, err := h.uploadPart(w, r, facilityID, storage.Image, "image", &queued)
+	if !isMultipart(r) {
+		response.Error(w, http.StatusBadRequest, "Content-Type must be multipart/form-data", "VALIDATION_ERROR")
+		return
+	}
+
+	// Extend per-connection deadlines for large authenticated media uploads (up to 200MB videos)
+	// matching nginx's 300s proxy_read_timeout without weakening global server Slowloris defaults.
+	rc := http.NewResponseController(w)
+	uploadDeadline := time.Now().Add(5 * time.Minute)
+	_ = rc.SetReadDeadline(uploadDeadline)
+	_ = rc.SetWriteDeadline(uploadDeadline)
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxMediaRequestBytes)
+	if err := r.ParseMultipartForm(16 << 20); err != nil {
+		response.Error(w, http.StatusBadRequest, "File is too large or the form is malformed", "VALIDATION_ERROR")
+		return
+	}
+
+	type incomingFile struct {
+		fh           *multipart.FileHeader
+		isCoverField bool
+		kind         storage.Kind
+	}
+
+	var incoming []incomingFile
+	for _, field := range mediaFieldNames {
+		for _, fh := range r.MultipartForm.File[field] {
+			incoming = append(incoming, incomingFile{
+				fh:           fh,
+				isCoverField: field == "coverImage",
+			})
+		}
+	}
+	if len(incoming) == 0 {
+		response.Error(w, http.StatusBadRequest, "At least one image or video file is required", "INVALID_FILE")
+		return
+	}
+	if len(incoming) > maxMediaFiles {
+		response.Error(w, http.StatusBadRequest, fmt.Sprintf("At most %d media files per request", maxMediaFiles), "VALIDATION_ERROR")
+		return
+	}
+
+	// Validate every file's sniffed type and per-kind size limit before saving anything.
+	imageCount, videoCount := 0, 0
+	for i := range incoming {
+		kind, err := detectMediaKind(incoming[i].fh)
 		if err != nil {
-			return // uploadPart has already written the response
-		}
-		req.URL = url
-		req.IsCover = r.FormValue("isCover") == "true"
-	} else {
-		if !httpx.Decode(w, r, &req) {
+			response.Error(w, http.StatusBadRequest, err.Error(), "INVALID_FILE")
 			return
 		}
-		var e validate.Errors
-		e.Required("url", req.URL)
-		// Served to every visitor as a src/href: http(s) only, never javascript:.
-		e.URL("url", &req.URL)
-		if len(e) > 0 {
-			response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
+		if incoming[i].isCoverField && kind != storage.Image {
+			response.Error(w, http.StatusBadRequest, "coverImage must be an image", "INVALID_FILE")
 			return
 		}
+		incoming[i].kind = kind
+		if kind == storage.Image {
+			imageCount++
+		} else {
+			videoCount++
+		}
+	}
+	if imageCount > maxImages {
+		response.Error(w, http.StatusBadRequest, fmt.Sprintf("At most %d images per request", maxImages), "VALIDATION_ERROR")
+		return
+	}
+	if videoCount > maxVideosPerRequest {
+		response.Error(w, http.StatusBadRequest, fmt.Sprintf("At most %d videos per request", maxVideosPerRequest), "VALIDATION_ERROR")
+		return
+	}
+
+	// Determine at most one cover image for this batch.
+	coverIdx := -1
+	for i, item := range incoming {
+		if item.isCoverField && item.kind == storage.Image {
+			coverIdx = i
+			break
+		}
+	}
+	if coverIdx == -1 && r.FormValue("isCover") == "true" {
+		for i, item := range incoming {
+			if item.kind == storage.Image {
+				coverIdx = i
+				break
+			}
+		}
+	}
+
+	// The key is namespaced by vendor, so look up which one owns this facility.
+	var vendorID *string
+	if err := h.repo.Pool().QueryRow(r.Context(),
+		`SELECT vendor_id FROM facilities WHERE id = $1`, facilityID).Scan(&vendorID); err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	var vid string
+	if vendorID != nil {
+		vid = *vendorID
+	}
+
+	type stagedItem struct {
+		kind    storage.Kind
+		table   string
+		url     string
+		status  string
+		isCover bool
+		queued  pendingUpload
+		id      string
+		order   int
+	}
+
+	staged := make([]stagedItem, 0, len(incoming))
+	cleanupStaged := func() {
+		for _, s := range staged {
+			if s.queued.path != "" {
+				_ = storage.Unspool(s.queued.path)
+			} else if s.url != "" {
+				_ = h.media.Delete(context.WithoutCancel(r.Context()), s.url)
+			}
+		}
+	}
+
+	for i, item := range incoming {
+		table := "facility_images"
+		if item.kind == storage.Video {
+			table = "facility_videos"
+		}
+		st := stagedItem{
+			kind:    item.kind,
+			table:   table,
+			isCover: item.kind == storage.Image && i == coverIdx,
+		}
+		if h.OnMediaUpload == nil {
+			url, err := h.saveUpload(r.Context(), item.fh, item.kind, facilityID, vid)
+			if err != nil {
+				cleanupStaged()
+				response.Error(w, http.StatusBadRequest, err.Error(), "INVALID_FILE")
+				return
+			}
+			st.url = url
+			st.status = "READY"
+		} else {
+			path, ct, ext, size, err := h.spoolUpload(item.fh, item.kind)
+			if err != nil {
+				cleanupStaged()
+				response.Error(w, http.StatusBadRequest, err.Error(), "INVALID_FILE")
+				return
+			}
+			st.status = "PENDING"
+			st.queued = pendingUpload{
+				path: path, contentType: ct, ext: ext, size: size,
+				facilityID: facilityID, vendorID: vid, kind: item.kind,
+			}
+		}
+		staged = append(staged, st)
 	}
 
 	tx, err := h.repo.Pool().Begin(r.Context())
 	if err != nil {
+		cleanupStaged()
 		httpx.Fail(w, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
 
-	// Exactly one cover per facility.
-	if req.IsCover {
-		if _, err := tx.Exec(r.Context(),
-			`UPDATE facility_images SET is_cover = FALSE WHERE facility_id = $1`,
-			facilityID); err != nil {
+	nextImageOrder := 0
+	if imageCount > 0 {
+		if err := tx.QueryRow(r.Context(),
+			`SELECT COALESCE(MAX(sort_order), -1) + 1 FROM facility_images WHERE facility_id = $1`,
+			facilityID).Scan(&nextImageOrder); err != nil {
+			cleanupStaged()
 			httpx.Fail(w, err)
 			return
 		}
 	}
-	status := "READY"
-	if queued.path != "" {
-		status = "PENDING"
-	}
-	var id string
-	if err := tx.QueryRow(r.Context(),
-		`INSERT INTO facility_images (facility_id, url, is_cover, sort_order, status)
-		 VALUES ($1,$2,$3,$4,$5) RETURNING id`,
-		facilityID, req.URL, req.IsCover, req.SortOrder, status).Scan(&id); err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		_ = storage.Unspool(queued.path)
-		httpx.Fail(w, err)
-		return
-	}
-	// Queued after the commit, because the worker needs an id that exists. If
-	// the broker will not take it, upload here instead: the event is the only
-	// record that the file still needs uploading, so a dropped one would leave
-	// this row PENDING forever with nobody to finish it.
-	if status == "PENDING" && !h.queueUpload(r.Context(), id, "facility_images", queued) {
-		req.URL, status = h.finishInline(r.Context(), id, "facility_images", queued)
-		if status == "FAILED" {
-			response.Error(w, http.StatusBadGateway, "Image upload failed", "MEDIA_UPLOAD_FAILED")
+	nextVideoOrder := 0
+	if videoCount > 0 {
+		if err := tx.QueryRow(r.Context(),
+			`SELECT COALESCE(MAX(sort_order), -1) + 1 FROM facility_videos WHERE facility_id = $1`,
+			facilityID).Scan(&nextVideoOrder); err != nil {
+			cleanupStaged()
+			httpx.Fail(w, err)
 			return
 		}
 	}
 
-	response.OK(w, "Image added successfully", map[string]any{
-		"id": id, "facilityId": facilityID, "url": req.URL,
-		"isCover": req.IsCover, "sortOrder": req.SortOrder, "status": status,
-	})
-}
-
-func videoStatus(q pendingUpload) string {
-	if q.path != "" {
-		return "PENDING"
+	if coverIdx != -1 {
+		if _, err := tx.Exec(r.Context(),
+			`UPDATE facility_images SET is_cover = FALSE WHERE facility_id = $1`,
+			facilityID); err != nil {
+			cleanupStaged()
+			httpx.Fail(w, err)
+			return
+		}
 	}
-	return "READY"
+
+	for i := range staged {
+		s := &staged[i]
+		if s.kind == storage.Image {
+			s.order = nextImageOrder
+			nextImageOrder++
+			if err := tx.QueryRow(r.Context(),
+				`INSERT INTO facility_images (facility_id, url, is_cover, sort_order, status)
+				 VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+				facilityID, s.url, s.isCover, s.order, s.status).Scan(&s.id); err != nil {
+				cleanupStaged()
+				httpx.Fail(w, err)
+				return
+			}
+		} else {
+			s.order = nextVideoOrder
+			nextVideoOrder++
+			if err := tx.QueryRow(r.Context(),
+				`INSERT INTO facility_videos (facility_id, url, sort_order, status)
+				 VALUES ($1,$2,$3,$4) RETURNING id`,
+				facilityID, s.url, s.order, s.status).Scan(&s.id); err != nil {
+				cleanupStaged()
+				httpx.Fail(w, err)
+				return
+			}
+		}
+	}
+
+	if err := tx.Commit(r.Context()); err != nil {
+		cleanupStaged()
+		httpx.Fail(w, err)
+		return
+	}
+
+	// Queue spooled uploads after commit; fall back to inline upload if broker refuses.
+	failedCount := 0
+	for i := range staged {
+		s := &staged[i]
+		if s.status == "PENDING" && !h.queueUpload(r.Context(), s.id, s.table, s.queued) {
+			s.url, s.status = h.finishInline(r.Context(), s.id, s.table, s.queued)
+			if s.status == "FAILED" {
+				failedCount++
+			}
+		}
+	}
+	if failedCount == len(staged) {
+		response.Error(w, http.StatusBadGateway, "Media upload failed", "MEDIA_UPLOAD_FAILED")
+		return
+	}
+
+	media := make([]mediaItemResp, 0, len(staged))
+	images := []mediaItemResp{}
+	videos := []mediaItemResp{}
+	for _, s := range staged {
+		item := mediaItemResp{
+			ID:         s.id,
+			FacilityID: facilityID,
+			URL:        s.url,
+			SortOrder:  s.order,
+			Status:     s.status,
+		}
+		if s.kind == storage.Image {
+			isCover := s.isCover
+			item.Type = "IMAGE"
+			item.IsCover = &isCover
+			images = append(images, item)
+		} else {
+			item.Type = "VIDEO"
+			videos = append(videos, item)
+		}
+		media = append(media, item)
+	}
+
+	response.OK(w, "Media uploaded successfully", map[string]any{
+		"facilityId": facilityID,
+		"media":      media,
+		"images":     images,
+		"videos":     videos,
+	})
 }
 
 // queueUpload hands a spooled file to the worker. Returns false when the broker
@@ -199,18 +409,15 @@ func (h *Handler) uploadSpooled(ctx context.Context, q pendingUpload) (string, e
 	return res.URL, nil
 }
 
-func (h *Handler) deleteImage(w http.ResponseWriter, r *http.Request) {
-	h.deleteMedia(w, r, "facility_images")
-}
-
-// deleteMedia removes the row and the stored object behind it. hardDeleteChild
-// deletes only the row, which for media leaves the file orphaned in the bucket
-// forever - nothing else ever references it, so nothing else can clean it up.
+// deleteMedia removes an image or video row from facility_images / facility_videos
+// and the stored object behind it. hardDeleteChild deletes only the row, which
+// for media leaves the file orphaned in the bucket forever - nothing else ever
+// references it, so nothing else can clean it up.
 //
 // The row is deleted first and the object after: a failed object delete leaves
 // a file nobody can reach, while the reverse order would leave a row pointing
 // at a file that no longer exists, which is the one users actually see.
-func (h *Handler) deleteMedia(w http.ResponseWriter, r *http.Request, table string) {
+func (h *Handler) deleteMedia(w http.ResponseWriter, r *http.Request) {
 	facilityID, ok := h.requireOwner(w, r)
 	if !ok {
 		return
@@ -220,9 +427,15 @@ func (h *Handler) deleteMedia(w http.ResponseWriter, r *http.Request, table stri
 		return
 	}
 	var url string
-	err := h.repo.Pool().QueryRow(r.Context(),
-		`DELETE FROM `+table+` WHERE id = $1 AND facility_id = $2 RETURNING url`,
-		childID, facilityID).Scan(&url)
+	var err error
+	for _, table := range []string{"facility_images", "facility_videos"} {
+		err = h.repo.Pool().QueryRow(r.Context(),
+			`DELETE FROM `+table+` WHERE id = $1 AND facility_id = $2 RETURNING url`,
+			childID, facilityID).Scan(&url)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			break
+		}
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		response.Error(w, http.StatusNotFound, "Not found", "NOT_FOUND")
 		return
@@ -231,12 +444,14 @@ func (h *Handler) deleteMedia(w http.ResponseWriter, r *http.Request, table stri
 		httpx.Fail(w, err)
 		return
 	}
-	if err := h.media.Delete(r.Context(), url); err != nil {
-		// The row is already gone, so the media is unreachable either way.
-		// Report success and log, rather than telling the caller a delete they
-		// can no longer retry has failed.
-		logger.Warn("stored object could not be removed",
-			logger.Component, "storage", "url", url, logger.Err(err))
+	if url != "" {
+		if err := h.media.Delete(r.Context(), url); err != nil {
+			// The row is already gone, so the media is unreachable either way.
+			// Report success and log, rather than telling the caller a delete they
+			// can no longer retry has failed.
+			logger.Warn("stored object could not be removed",
+				logger.Component, "storage", "url", url, logger.Err(err))
+		}
 	}
 	response.OK(w, "Deleted successfully", nil)
 }
@@ -287,15 +502,10 @@ type reorderReq struct {
 	IDs   []string `json:"ids"`
 }
 
-func (h *Handler) reorderImages(w http.ResponseWriter, r *http.Request) {
-	h.reorder(w, r, "facility_images")
-}
-
-func (h *Handler) reorderVideos(w http.ResponseWriter, r *http.Request) {
-	h.reorder(w, r, "facility_videos")
-}
-
-func (h *Handler) reorder(w http.ResponseWriter, r *http.Request, table string) {
+// reorderMedia updates sort_order across facility_images and facility_videos
+// from a single ordered list of mixed media UUIDs (index preserves both global
+// and per-table relative ordering).
+func (h *Handler) reorderMedia(w http.ResponseWriter, r *http.Request) {
 	facilityID, ok := h.requireOwner(w, r)
 	if !ok {
 		return
@@ -334,14 +544,23 @@ func (h *Handler) reorder(w http.ResponseWriter, r *http.Request, table string) 
 	}
 	defer tx.Rollback(r.Context())
 
-	// Scoped to the facility and fail if any referenced id doesn't belong to this facility.
+	// Scoped to the facility; each id must exist in either facility_images or facility_videos.
 	for i, id := range order {
 		tag, err := tx.Exec(r.Context(),
-			`UPDATE `+table+` SET sort_order = $3 WHERE id = $1 AND facility_id = $2`,
+			`UPDATE facility_images SET sort_order = $3 WHERE id = $1 AND facility_id = $2`,
 			id, facilityID, i)
 		if err != nil {
 			httpx.Fail(w, err)
 			return
+		}
+		if tag.RowsAffected() == 0 {
+			tag, err = tx.Exec(r.Context(),
+				`UPDATE facility_videos SET sort_order = $3 WHERE id = $1 AND facility_id = $2`,
+				id, facilityID, i)
+			if err != nil {
+				httpx.Fail(w, err)
+				return
+			}
 		}
 		if tag.RowsAffected() == 0 {
 			response.Error(w, http.StatusBadRequest, "One or more media ids do not belong to this facility", "VALIDATION_ERROR")
@@ -355,75 +574,6 @@ func (h *Handler) reorder(w http.ResponseWriter, r *http.Request, table string) 
 	response.OK(w, "Order updated successfully", nil)
 }
 
-// uploadPart reads one named file part, stores it, and returns its URL. On any
-// failure it writes the error response and returns a non-nil error, so callers
-// just return.
-// uploadPart reads one named file part. It either returns a URL (uploaded
-// inline) or fills *queued with a spooled file for the worker to upload; on any
-// failure it writes the error response and returns a non-nil error.
-func (h *Handler) uploadPart(w http.ResponseWriter, r *http.Request, facilityID string,
-	kind storage.Kind, field string, queued *pendingUpload) (string, error) {
-
-	// Extend per-connection deadlines for large authenticated media uploads (up to 200MB videos)
-	// matching nginx's 300s proxy_read_timeout without weakening global server Slowloris defaults.
-	rc := http.NewResponseController(w)
-	uploadDeadline := time.Now().Add(5 * time.Minute)
-	_ = rc.SetReadDeadline(uploadDeadline)
-	_ = rc.SetWriteDeadline(uploadDeadline)
-
-	// Cap in-memory buffering at 16MB while MaxBytesReader guards total body size.
-	r.Body = http.MaxBytesReader(w, r.Body, storage.Limit(kind)+1<<20)
-	maxMem := int64(16 << 20)
-	if storage.Limit(kind) < maxMem {
-		maxMem = storage.Limit(kind)
-	}
-	if err := r.ParseMultipartForm(maxMem); err != nil {
-		response.Error(w, http.StatusBadRequest, "File is too large or the form is malformed", "VALIDATION_ERROR")
-		return "", err
-	}
-	files := r.MultipartForm.File[field]
-	if len(files) == 0 {
-		response.Error(w, http.StatusBadRequest, field+" file is required", "INVALID_FILE")
-		return "", errNoFile
-	}
-
-	// The key is namespaced by vendor, so look up which one owns this facility.
-	var vendorID *string
-	if err := h.repo.Pool().QueryRow(r.Context(),
-		`SELECT vendor_id FROM facilities WHERE id = $1`, facilityID).Scan(&vendorID); err != nil {
-		httpx.Fail(w, err)
-		return "", err
-	}
-	var vid string
-	if vendorID != nil {
-		vid = *vendorID
-	}
-
-	// With a publisher, park the file and let the worker do the network leg:
-	// the S3 PUT is 1.7-6s of the request and the caller gains nothing by
-	// waiting. Without one (Kafka disabled) upload inline, so the endpoint
-	// behaves the same either way.
-	if h.OnMediaUpload == nil {
-		url, err := h.saveUpload(r.Context(), files[0], kind, facilityID, vid)
-		if err != nil {
-			response.Error(w, http.StatusBadRequest, err.Error(), "INVALID_FILE")
-			return "", err
-		}
-		return url, nil
-	}
-
-	path, ct, ext, size, err := h.spoolUpload(files[0], kind)
-	if err != nil {
-		response.Error(w, http.StatusBadRequest, err.Error(), "INVALID_FILE")
-		return "", err
-	}
-	*queued = pendingUpload{
-		path: path, contentType: ct, ext: ext, size: size,
-		facilityID: facilityID, vendorID: vid, kind: kind,
-	}
-	return "", nil
-}
-
 // pendingUpload describes a file parked in the spool for the worker. An empty
 // path means the upload already happened inline.
 type pendingUpload struct {
@@ -431,70 +581,6 @@ type pendingUpload struct {
 	size                   int64
 	facilityID, vendorID   string
 	kind                   storage.Kind
-}
-
-var errNoFile = errors.New("no file part")
-
-type videoReq struct {
-	URL             string  `json:"url"`
-	ThumbnailURL    *string `json:"thumbnailUrl"`
-	DurationSeconds *int    `json:"durationSeconds"`
-	SortOrder       int     `json:"sortOrder"`
-}
-
-func (h *Handler) addVideo(w http.ResponseWriter, r *http.Request) {
-	facilityID, ok := h.requireOwner(w, r)
-	if !ok {
-		return
-	}
-	// Java's POST /{id}/videos is multipart with a "video" file part, capped at
-	// 200MB. The JSON {url} form is kept for the same reason as images.
-	var req videoReq
-	var queued pendingUpload
-	if isMultipart(r) {
-		url, err := h.uploadPart(w, r, facilityID, storage.Video, "video", &queued)
-		if err != nil {
-			return
-		}
-		req.URL = url
-	} else {
-		if !httpx.Decode(w, r, &req) {
-			return
-		}
-		var e validate.Errors
-		e.Required("url", req.URL)
-		e.URL("url", &req.URL)
-		e.URL("thumbnailUrl", req.ThumbnailURL)
-		if len(e) > 0 {
-			response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
-			return
-		}
-	}
-	var id string
-	if err := h.repo.Pool().QueryRow(r.Context(),
-		`INSERT INTO facility_videos (facility_id, url, thumbnail_url, duration_seconds,
-		    sort_order, status)
-		 VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
-		facilityID, req.URL, req.ThumbnailURL, req.DurationSeconds, req.SortOrder,
-		videoStatus(queued)).Scan(&id); err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	if videoStatus(queued) == "PENDING" && !h.queueUpload(r.Context(), id, "facility_videos", queued) {
-		var status string
-		req.URL, status = h.finishInline(r.Context(), id, "facility_videos", queued)
-		if status == "FAILED" {
-			response.Error(w, http.StatusBadGateway, "Video upload failed", "MEDIA_UPLOAD_FAILED")
-			return
-		}
-	}
-	response.OK(w, "Video added successfully", map[string]any{
-		"id": id, "facilityId": facilityID, "url": req.URL,
-	})
-}
-
-func (h *Handler) deleteVideo(w http.ResponseWriter, r *http.Request) {
-	h.deleteMedia(w, r, "facility_videos")
 }
 
 type blockFacilityReq struct {

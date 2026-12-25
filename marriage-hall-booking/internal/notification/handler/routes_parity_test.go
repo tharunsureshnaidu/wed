@@ -19,19 +19,31 @@ func TestNotificationPatchAndPutAliasesRegistered(t *testing.T) {
 	for _, tc := range []struct {
 		method, path, wantPattern string
 	}{
-		{http.MethodGet, "/api/v1/devices", "GET /api/v1/devices"},
-		{http.MethodGet, "/api/v1/notifications/preferences", "GET /api/v1/notifications/preferences"},
-		{http.MethodPut, "/api/v1/notifications/preferences", "PUT /api/v1/notifications/preferences"},
-		{http.MethodPatch, "/api/v1/notifications/preferences", "PATCH /api/v1/notifications/preferences"},
 		{http.MethodPut, "/api/v1/notifications/read-all", "PUT /api/v1/notifications/read-all"},
 		{http.MethodPatch, "/api/v1/notifications/read-all", "PATCH /api/v1/notifications/read-all"},
-		{http.MethodGet, "/api/v1/notifications/123e4567-e89b-12d3-a456-426614174000/deliveries", "GET /api/v1/notifications/{id}/deliveries"},
 		{http.MethodPut, "/api/v1/notifications/123e4567-e89b-12d3-a456-426614174000/read", "PUT /api/v1/notifications/{id}/read"},
 		{http.MethodPatch, "/api/v1/notifications/123e4567-e89b-12d3-a456-426614174000/read", "PATCH /api/v1/notifications/{id}/read"},
 	} {
 		_, pattern := mux.Handler(httptest.NewRequest(tc.method, tc.path, nil))
 		if pattern != tc.wantPattern {
 			t.Errorf("%s %s: pattern = %q, want %q", tc.method, tc.path, pattern, tc.wantPattern)
+		}
+	}
+
+	for _, tc := range []struct {
+		method, path string
+	}{
+		{http.MethodGet, "/api/v1/devices"},
+		{http.MethodPost, "/api/v1/devices"},
+		{http.MethodDelete, "/api/v1/devices/sample-token"},
+		{http.MethodGet, "/api/v1/notifications/preferences"},
+		{http.MethodPut, "/api/v1/notifications/preferences"},
+		{http.MethodPatch, "/api/v1/notifications/preferences"},
+		{http.MethodGet, "/api/v1/notifications/123e4567-e89b-12d3-a456-426614174000/deliveries"},
+	} {
+		_, pattern := mux.Handler(httptest.NewRequest(tc.method, tc.path, nil))
+		if pattern != "" {
+			t.Errorf("%s %s: expected removed route to not match, got pattern %q", tc.method, tc.path, pattern)
 		}
 	}
 }

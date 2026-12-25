@@ -531,14 +531,14 @@ const mediaFaqFolder = {
       description: "Adds an image URL (or multipart file upload) to an owned facility."
     }),
     makeReq({
-      name: "Delete Facility Image",
+      name: "Delete Facility Media",
       method: "DELETE",
-      urlPath: "api/v1/facilities/:id/images/:childId",
+      urlPath: "api/v1/facilities/:id/media/:childId",
       pathVariables: [
         { key: "id", value: "{{facilityId}}", description: "Facility UUID" },
-        { key: "childId", value: "{{childId}}", description: "Image UUID" }
+        { key: "childId", value: "{{childId}}", description: "Media UUID (image or video)" }
       ],
-      description: "Deletes an image from an owned facility."
+      description: "Deletes an image or video from an owned facility."
     })
   ]
 };

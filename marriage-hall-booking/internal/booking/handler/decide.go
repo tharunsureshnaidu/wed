@@ -1,9 +1,6 @@
 package handler
 
 import (
-	"bytes"
-	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 
@@ -16,9 +13,9 @@ import (
 
 // decideReq carries the owner's decision (type: "confirm" | "reject") and reason.
 type decideReq struct {
-	Type            string `json:"type"`                      // "confirm" or "reject"
-	Action          string `json:"action,omitempty"`          // alias for type
-	Status          string `json:"status,omitempty"`          // alias for type
+	Type            string `json:"type"`             // "confirm" or "reject"
+	Action          string `json:"action,omitempty"` // alias for type
+	Status          string `json:"status,omitempty"` // alias for type
 	Reason          string `json:"reason,omitempty"`
 	RejectionReason string `json:"rejectionReason,omitempty"` // alias for reason
 }
@@ -54,45 +51,6 @@ func parseDecisionType(typeVal, actionVal, statusVal string) (bool, bool) {
 		}
 	}
 	return false, false
-}
-
-func decodeOptionalJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	if r.Body == nil || r.ContentLength == 0 {
-		return true
-	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-	if err != nil {
-		response.Error(w, http.StatusBadRequest, "Malformed request body", "MALFORMED_JSON")
-		return false
-	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return true
-	}
-	if err := json.Unmarshal(raw, dst); err != nil {
-		response.Error(w, http.StatusBadRequest, "Malformed request body", "MALFORMED_JSON")
-		return false
-	}
-	return true
-}
-
-func (h *Handler) confirm(w http.ResponseWriter, r *http.Request) {
-	var req decideReq
-	if !decodeOptionalJSON(w, r, &req) {
-		return
-	}
-	h.decide(w, r, true, req.Reason)
-}
-
-func (h *Handler) reject(w http.ResponseWriter, r *http.Request) {
-	var req decideReq
-	if !decodeOptionalJSON(w, r, &req) {
-		return
-	}
-	reason := req.Reason
-	if reason == "" && req.RejectionReason != "" {
-		reason = req.RejectionReason
-	}
-	h.decide(w, r, false, reason)
 }
 
 func (h *Handler) decide(w http.ResponseWriter, r *http.Request, confirm bool, reason string) {

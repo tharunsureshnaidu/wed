@@ -3,7 +3,6 @@ package handler
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -108,18 +107,5 @@ func TestVenueAndHotelBookingValidationEdgeCases(t *testing.T) {
 				t.Fatalf("want 400, got %d (%s)", rec.Code, rec.Body.String())
 			}
 		})
-	}
-}
-
-func TestDecodeOptionalJSONHandlesChunkedBody(t *testing.T) {
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/bookings/id/reject", io.NopCloser(strings.NewReader(`{"reason":"Conflict"}`)))
-	req.ContentLength = -1 // simulate chunked transfer encoding
-	rec := httptest.NewRecorder()
-	var d decideReq
-	if !decodeOptionalJSON(rec, req, &d) {
-		t.Fatal("expected decodeOptionalJSON to decode chunked body")
-	}
-	if d.Reason != "Conflict" {
-		t.Fatalf("got reason %q, want Conflict", d.Reason)
 	}
 }

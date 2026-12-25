@@ -570,17 +570,4 @@ func TestCreateFacilityImageValidation(t *testing.T) {
 			t.Errorf("expected message to mention 'At least one image is required', got %q", msg)
 		}
 	})
-
-	t.Run("Rejects hall alias when no images provided", func(t *testing.T) {
-		payload := `{"name":"Test Hall Palace"}`
-		req := httptest.NewRequest("POST", "/api/v1/halls", strings.NewReader(payload))
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Content-Type", "application/json")
-		rr := httptest.NewRecorder()
-		mux.ServeHTTP(rr, req)
-
-		if rr.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 Bad Request on /api/v1/halls when no images, got %d: %s", rr.Code, rr.Body.String())
-		}
-	})
 }

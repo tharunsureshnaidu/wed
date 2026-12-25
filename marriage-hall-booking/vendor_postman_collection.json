@@ -2260,12 +2260,12 @@
           ]
         },
         {
-          "name": "Delete Facility Image",
+          "name": "Delete Facility Media",
           "request": {
             "method": "DELETE",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/api/v1/facilities/:id/images/:childId",
+              "raw": "{{baseUrl}}/api/v1/facilities/:id/media/:childId",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -2274,7 +2274,7 @@
                 "v1",
                 "facilities",
                 ":id",
-                "images",
+                "media",
                 ":childId"
               ],
               "variable": [
@@ -2286,11 +2286,11 @@
                 {
                   "key": "childId",
                   "value": "{{childId}}",
-                  "description": "Image UUID"
+                  "description": "Media UUID (image or video)"
                 }
               ]
             },
-            "description": "Deletes an image from an owned facility."
+            "description": "Deletes an image or video from an owned facility."
           },
           "response": [],
           "event": [

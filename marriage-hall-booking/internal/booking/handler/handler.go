@@ -66,7 +66,6 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/bookings/hotels", customer(h.createHotel))
 	mux.HandleFunc("POST /api/v1/bookings/quote", h.quote)
 	mux.Handle("GET /api/v1/bookings", auth(http.HandlerFunc(h.list)))
-	mux.Handle("GET /api/v1/bookings/reference/{ref}", auth(http.HandlerFunc(h.getByReference)))
 	mux.Handle("GET /api/v1/bookings/{id}", auth(http.HandlerFunc(h.get)))
 	mux.Handle("POST /api/v1/bookings/{id}/cancel", auth(http.HandlerFunc(h.cancel)))
 
@@ -80,8 +79,6 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/bookings/{id}/status", owner(h.status))
 	mux.Handle("PUT /api/v1/bookings/{id}/status", owner(h.status))
 	mux.Handle("PATCH /api/v1/bookings/{id}/status", owner(h.status))
-	mux.Handle("POST /api/v1/bookings/{id}/confirm", owner(h.confirm))
-	mux.Handle("POST /api/v1/bookings/{id}/reject", owner(h.reject))
 }
 
 // venueReq is the booking form the app submits (date, guests, event type,
@@ -503,22 +500,6 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserID(r.Context())
 	isAdmin := middleware.HasRole(r.Context(), domain.RoleAdmin) || middleware.HasRole(r.Context(), domain.RoleSuperAdmin)
 	b, err := h.svc.Get(r.Context(), id, userID, isAdmin)
-	if err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	response.OK(w, "Booking retrieved successfully", b)
-}
-
-func (h *Handler) getByReference(w http.ResponseWriter, r *http.Request) {
-	ref := strings.TrimSpace(r.PathValue("ref"))
-	if ref == "" {
-		response.Error(w, http.StatusBadRequest, "Booking reference is required", "VALIDATION_ERROR")
-		return
-	}
-	userID, _ := middleware.UserID(r.Context())
-	isAdmin := middleware.HasRole(r.Context(), domain.RoleAdmin) || middleware.HasRole(r.Context(), domain.RoleSuperAdmin)
-	b, err := h.svc.Get(r.Context(), ref, userID, isAdmin)
 	if err != nil {
 		httpx.Fail(w, err)
 		return
