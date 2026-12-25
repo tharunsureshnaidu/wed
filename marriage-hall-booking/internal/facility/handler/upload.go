@@ -216,6 +216,34 @@ func (h *Handler) spoolUpload(fh *multipart.FileHeader, kind storage.Kind) (
 	return path, sniffed, ext, size, nil
 }
 
+// detectMediaKind sniffs an uploaded file's bytes to classify it as an image
+// or video and enforces that kind's maximum byte size.
+func detectMediaKind(fh *multipart.FileHeader) (storage.Kind, error) {
+	f, err := fh.Open()
+	if err != nil {
+		return storage.Image, err
+	}
+	defer f.Close()
+
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(f, head)
+	sniffed := http.DetectContentType(head[:n])
+
+	var kind storage.Kind
+	switch {
+	case imageTypes[sniffed] != "":
+		kind = storage.Image
+	case videoTypes[sniffed] != "":
+		kind = storage.Video
+	default:
+		return storage.Image, fmt.Errorf("%s must be a JPEG, PNG, WebP, GIF image or an MP4 or MOV video", fh.Filename)
+	}
+	if limit := storage.Limit(kind); fh.Size > limit {
+		return kind, fmt.Errorf("%s exceeds the maximum size of %dMB", fh.Filename, limit/(1<<20))
+	}
+	return kind, nil
+}
+
 // allowedTypes is an allowlist per kind, not a blocklist: the file is served
 // back over HTTP, so accepting anything unlisted would let a caller host
 // arbitrary content (an .html with a script in it, say) on this origin.
