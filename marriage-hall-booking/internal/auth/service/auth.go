@@ -142,6 +142,7 @@ type RegisterInput struct {
 	// AddressParts is the structured form, saved to the addresses table; its
 	// joined line fills users.address when Address is nil. Nil means none given.
 	AddressParts *Address
+	AcceptTerms  *bool
 }
 
 // Address is the optional signup address, in the shape of the addresses table.
@@ -254,6 +255,12 @@ func (s *AuthService) createAccount(ctx context.Context, in RegisterInput, ip, r
 	}
 	u.ID = id
 
+	if in.AcceptTerms != nil && *in.AcceptTerms {
+		if err := s.repo.RecordTermsAcceptance(ctx, id); err != nil {
+			logger.Error("record terms acceptance on register", "userId", id, logger.Err(err))
+		}
+	}
+
 	if s.OnUserCreated != nil {
 		first, last := splitName(in.FullName)
 		if err := s.OnUserCreated(ctx, id, first, last, in.AddressParts); err != nil {
@@ -338,6 +345,17 @@ func (s *AuthService) Login(ctx context.Context, identifier, password, ip, devic
 		return nil, err
 	}
 	return s.issue(ctx, u, ip, device)
+}
+
+// RecordTermsAcceptance persists explicit Terms & Conditions / Privacy Policy
+// consent for an authenticated user (non-fatal audit update on login/signup).
+func (s *AuthService) RecordTermsAcceptance(ctx context.Context, userID int64) {
+	if userID <= 0 {
+		return
+	}
+	if err := s.repo.RecordTermsAcceptance(ctx, userID); err != nil {
+		logger.Error("record terms acceptance", "userId", userID, logger.Err(err))
+	}
 }
 
 // LoginWithGoogle validates an OpenID Connect Google ID Token, links or creates

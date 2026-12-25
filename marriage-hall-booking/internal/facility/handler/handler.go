@@ -35,6 +35,12 @@ type Handler struct {
 	signer     *jwt.Signer
 	media      storage.Store
 	compareSvc *service.CompareService
+
+	// Public share link & Android App Links configuration (optional).
+	ShareBaseURL      string
+	PlayStoreURL      string
+	AndroidAppPackage string
+	AndroidAppSHA256  string
 	// OnMediaUpload queues a file for the worker to upload. Nil means no
 	// publisher (Kafka disabled), and uploads run inline on the request.
 	OnMediaUpload func(ctx context.Context, m events.MediaUpload) error
@@ -650,6 +656,9 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	// Same field as the list card, so the app reads one key on both screens.
 	if here := geo.Parse(r); here.OK {
 		f.DistanceKm = here.DistanceFrom(f.Lat, f.Lng)
+	}
+	if shareURL := h.resolveShareURL(r, f.ID); shareURL != "" {
+		f.ShareURL = &shareURL
 	}
 	response.OK(w, "Facility retrieved successfully", f)
 }

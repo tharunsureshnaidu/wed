@@ -22,6 +22,10 @@ type Config struct {
 	LogOtpCodes           bool
 	WebhookSecret         string
 	PublicBaseURL         string
+	PublicShareBaseURL    string
+	AndroidAppPackage     string
+	AndroidAppSHA256      string
+	PlayStoreURL          string
 	PaymentReturnURL      string
 	AllowMockPayment      bool
 	CashfreeEnv           string
@@ -73,6 +77,10 @@ func Load() Config {
 		LogOtpCodes:           env("LOG_OTP_CODES", "false") == "true",
 		WebhookSecret:         env("PAYMENT_WEBHOOK_SECRET", ""),
 		PublicBaseURL:         env("PUBLIC_BASE_URL", ""),
+		PublicShareBaseURL:    env("PUBLIC_SHARE_BASE_URL", env("PUBLIC_BASE_URL", "")),
+		AndroidAppPackage:     env("ANDROID_APP_PACKAGE", "com.venu"),
+		AndroidAppSHA256:      env("ANDROID_APP_SHA256", ""),
+		PlayStoreURL:          env("PLAY_STORE_URL", ""),
 		PaymentReturnURL:      env("PAYMENT_RETURN_URL", ""),
 		AllowMockPayment:      strings.EqualFold(env("ALLOW_MOCK_PAYMENT", "false"), "true"),
 		CashfreeEnv:           env("CASHFREE_ENV", "sandbox"),
@@ -161,6 +169,10 @@ func loadDotEnv(path string) {
 var envWins = map[string]bool{
 	"APP_ENV":                     true,
 	"PUBLIC_BASE_URL":             true,
+	"PUBLIC_SHARE_BASE_URL":       true,
+	"ANDROID_APP_PACKAGE":         true,
+	"ANDROID_APP_SHA256":          true,
+	"PLAY_STORE_URL":              true,
 	"TRUSTED_PROXIES":             true,
 	"LOG_LEVEL":                   true,
 	"DB_SSLMODE":                  true,

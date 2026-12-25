@@ -267,3 +267,21 @@ func (r *Repo) ClearExpiredLock(ctx context.Context, userID int64) error {
 		   AND account_locked_until <= CURRENT_TIMESTAMP`, userID)
 	return err
 }
+
+// RecordTermsAcceptance records the timestamp and active Terms & Conditions
+// version (from app_settings) when a user explicitly accepts terms during
+// signup or login.
+func (r *Repo) RecordTermsAcceptance(ctx context.Context, userID int64) error {
+	_, err := r.db.Exec(ctx,
+		`UPDATE users
+		 SET terms_accepted_at = CURRENT_TIMESTAMP,
+		     terms_version = (
+		         SELECT to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+		         FROM app_settings
+		         WHERE key = 'legal.terms.content'
+		         LIMIT 1
+		     ),
+		     updated_at = CURRENT_TIMESTAMP
+		 WHERE id = $1 AND is_deleted = FALSE`, userID)
+	return err
+}
