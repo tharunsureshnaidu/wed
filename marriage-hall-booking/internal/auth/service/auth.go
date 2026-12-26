@@ -401,7 +401,6 @@ func (s *AuthService) Login(ctx context.Context, identifier, password, ip, devic
 	return s.issue(ctx, u, ip, device)
 }
 
-<<<<<<< HEAD
 // RecordTermsAcceptance persists explicit Terms & Conditions / Privacy Policy
 // consent for an authenticated user (non-fatal audit update on login/signup).
 func (s *AuthService) RecordTermsAcceptance(ctx context.Context, userID int64) {
@@ -410,7 +409,9 @@ func (s *AuthService) RecordTermsAcceptance(ctx context.Context, userID int64) {
 	}
 	if err := s.repo.RecordTermsAcceptance(ctx, userID); err != nil {
 		logger.Error("record terms acceptance", "userId", userID, logger.Err(err))
-=======
+	}
+}
+
 // PortalLogin authenticates Admin (ROLE_SUPER_ADMIN, ROLE_ADMIN, ROLE_STAFF)
 // and Vendor (ROLE_HALL_OWNER) users by email and password, detects their role
 // internally, and returns JWT tokens alongside resolved permission keys.
@@ -539,7 +540,6 @@ func (s *AuthService) resolvePortalContext(ctx context.Context, userID int64, ef
 func (s *AuthService) recordPortalFailure(ctx context.Context, identifier, ip, reason string) {
 	if err := s.portalUsers.RecordFailedAttempt(ctx, identifier, ip, reason, maxFailedAttempts, lockoutDuration); err != nil {
 		logger.Error("record failed login attempt", logger.Err(err))
->>>>>>> 427dcd19b6ce58c3d6b17745a51404cc8b168d51
 	}
 }
 
