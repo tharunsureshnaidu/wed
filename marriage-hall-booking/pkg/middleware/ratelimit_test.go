@@ -14,6 +14,9 @@ func TestRateLimitBucketMatchingAndRuntimeDisable(t *testing.T) {
 	if b := matchRateBucket("/api/v1/auth/register/vendor"); b.prefix != "register" {
 		t.Fatalf("got %q, want register", b.prefix)
 	}
+	if b := matchRateBucket("/api/v1/auth/portal/login"); b.prefix != "login" {
+		t.Fatalf("/api/v1/auth/portal/login got %q, want login", b.prefix)
+	}
 	if b := matchRateBucket("/api/v1/auth/register/verify-email"); b.prefix != "global" {
 		t.Fatalf("verify-email collided with register bucket: got %q", b.prefix)
 	}

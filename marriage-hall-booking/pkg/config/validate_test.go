@@ -165,3 +165,19 @@ func TestConfigValidate_RejectsBase64SecretDecodingUnder32Bytes(t *testing.T) {
 	cfg.JWTSecret = "0123456789abcdef0123456789abcdef"
 	assertHasProblem(t, cfg.Validate(), "decodes to 24 bytes")
 }
+
+func TestConfigValidate_MissingNotificationCredentialsDoNotBlockStartup(t *testing.T) {
+	cfg := validProdConfig(t)
+	t.Setenv("SMTP_HOST", "")
+	t.Setenv("SMTP_FROM", "")
+	t.Setenv("TWILIO_SID", "")
+	t.Setenv("TWILIO_TOKEN", "")
+	t.Setenv("TWILIO_FROM", "")
+
+	if problems := cfg.Validate(); len(problems) > 0 {
+		t.Fatalf("missing notification credentials must never block startup, got %v", problems)
+	}
+	if warnings := cfg.NotificationWarnings(); len(warnings) == 0 {
+		t.Fatal("expected non-fatal NotificationWarnings when notification credentials are absent")
+	}
+}

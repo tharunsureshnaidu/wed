@@ -78,8 +78,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	detail := middleware.OptionalAuth(h.signer)(http.HandlerFunc(h.get))
 
 	// Owner listings (literal paths registered before /{id} patterns).
-	mux.Handle("GET /api/v1/hotels/my-hotels", owner(h.myHotels))
-	mux.Handle("GET /api/v1/halls/my-halls", owner(h.myHalls))
+	mux.Handle("GET /api/v1/facilities/my-facilities", owner(h.myFacilities))
 
 	// Public reads.
 	mux.HandleFunc("GET /api/v1/venues", h.listVenues)
@@ -112,12 +111,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 
 	// Owner-only writes.
 	mux.Handle("POST /api/v1/facilities", owner(h.create))
-	mux.Handle("POST /api/v1/halls", owner(h.createHall))
-	mux.Handle("POST /api/v1/hotels", owner(h.createHotel))
 	mux.Handle("PUT /api/v1/facilities/{id}", owner(h.update))
 	mux.Handle("PUT /api/v1/halls/{id}", owner(h.update))
-	mux.Handle("DELETE /api/v1/halls/{id}", owner(h.delete))
-	mux.Handle("DELETE /api/v1/hotels/{id}", owner(h.delete))
+	mux.Handle("DELETE /api/v1/facilities/{id}", owner(h.delete))
 	mux.Handle("POST /api/v1/facilities/{id}/amenities/{amenityId}", owner(h.addAmenity))
 	mux.Handle("DELETE /api/v1/facilities/{id}/amenities/{amenityId}", owner(h.removeAmenity))
 }
@@ -479,14 +475,6 @@ func (h *Handler) saveJSONImages(ctx context.Context, facilityID string, jsonIma
 		}
 	}
 	return saved
-}
-
-func (h *Handler) createHall(w http.ResponseWriter, r *http.Request) {
-	h.createWithType(w, r, TypeHall)
-}
-
-func (h *Handler) createHotel(w http.ResponseWriter, r *http.Request) {
-	h.createWithType(w, r, TypeHotel)
 }
 
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
@@ -858,14 +846,22 @@ func (h *Handler) listWithType(w http.ResponseWriter, r *http.Request, forced st
 	response.OK(w, "Facilities retrieved successfully", httpx.NewPaged(venues, page, size, total))
 }
 
-func (h *Handler) myHotels(w http.ResponseWriter, r *http.Request) { h.mine(w, r, TypeHotel) }
-func (h *Handler) myHalls(w http.ResponseWriter, r *http.Request)  { h.mine(w, r, TypeHall) }
+func (h *Handler) myFacilities(w http.ResponseWriter, r *http.Request) {
+	rawType := strings.TrimSpace(r.URL.Query().Get("type"))
+	var dbType string
+	if rawType != "" {
+		upper := strings.ToUpper(rawType)
+		if !venuetype.Valid(upper) {
+			response.Error(w, http.StatusBadRequest, "Invalid type. Supported types are HALL and HOTEL.", "VALIDATION_ERROR")
+			return
+		}
+		dbType = venuetype.Stored(upper)
+	}
 
-func (h *Handler) mine(w http.ResponseWriter, r *http.Request, t string) {
 	page, size := httpx.Page(r)
 	userID, _ := middleware.UserID(r.Context())
 	items, total, err := h.repo.List(r.Context(), repository.ListFilter{
-		Type: t, OwnerID: userID, Search: r.URL.Query().Get("search"), Page: page, Size: size,
+		Type: dbType, OwnerID: userID, Search: r.URL.Query().Get("search"), Page: page, Size: size,
 	})
 	if err != nil {
 		httpx.Fail(w, err)

@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/migrations"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/database"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/jwt"
+	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/storage"
 )
 
 func TestFacilityUnwiredRoutesNowRegistered(t *testing.T) {
@@ -28,19 +30,15 @@ func TestFacilityUnwiredRoutesNowRegistered(t *testing.T) {
 	cases := []struct {
 		method, path, wantPattern string
 	}{
-		{"GET", "/api/v1/hotels/my-hotels", "GET /api/v1/hotels/my-hotels"},
-		{"GET", "/api/v1/halls/my-halls", "GET /api/v1/halls/my-halls"},
+		{"GET", "/api/v1/facilities/my-facilities", "GET /api/v1/facilities/my-facilities"},
 		{"PUT", "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000", "PUT /api/v1/facilities/{id}"},
 		{"PUT", "/api/v1/halls/123e4567-e89b-12d3-a456-426614174000", "PUT /api/v1/halls/{id}"},
-		{"DELETE", "/api/v1/hotels/123e4567-e89b-12d3-a456-426614174000", "DELETE /api/v1/hotels/{id}"},
+		{"DELETE", "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000", "DELETE /api/v1/facilities/{id}"},
 		{"GET", "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/events", "GET /api/v1/facilities/{id}/events"},
-		{"GET", "/api/v1/halls/123e4567-e89b-12d3-a456-426614174000/addons", "GET /api/v1/halls/{id}/addons"},
-		{"GET", "/api/v1/halls/123e4567-e89b-12d3-a456-426614174000/advance-rules", "GET /api/v1/halls/{id}/advance-rules"},
 		{"PUT", "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/images/123e4567-e89b-12d3-a456-426614174001/cover", "PUT /api/v1/facilities/{id}/images/{childId}/cover"},
-		{"PUT", "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/images/reorder", "PUT /api/v1/facilities/{id}/images/reorder"},
-		{"POST", "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/videos", "POST /api/v1/facilities/{id}/videos"},
-		{"PUT", "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/videos/reorder", "PUT /api/v1/facilities/{id}/videos/reorder"},
-		{"DELETE", "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/videos/123e4567-e89b-12d3-a456-426614174001", "DELETE /api/v1/facilities/{id}/videos/{childId}"},
+		{"POST", "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/media", "POST /api/v1/facilities/{id}/media"},
+		{"PUT", "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/media/reorder", "PUT /api/v1/facilities/{id}/media/reorder"},
+		{"DELETE", "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/media/123e4567-e89b-12d3-a456-426614174001", "DELETE /api/v1/facilities/{id}/media/{childId}"},
 	}
 
 	for _, tc := range cases {
@@ -49,6 +47,201 @@ func TestFacilityUnwiredRoutesNowRegistered(t *testing.T) {
 		if got != tc.wantPattern {
 			t.Errorf("%s %s: mux pattern = %q, want %q", tc.method, tc.path, got, tc.wantPattern)
 		}
+	}
+
+	for _, removed := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/hotels/my-hotels"},
+		{http.MethodGet, "/api/v1/halls/my-halls"},
+		{http.MethodDelete, "/api/v1/halls/123e4567-e89b-12d3-a456-426614174000"},
+		{http.MethodDelete, "/api/v1/hotels/123e4567-e89b-12d3-a456-426614174000"},
+		{http.MethodPost, "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/images"},
+		{http.MethodPost, "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/videos"},
+		{http.MethodPut, "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/images/reorder"},
+		{http.MethodPut, "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/videos/reorder"},
+		{http.MethodDelete, "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/images/123e4567-e89b-12d3-a456-426614174001"},
+		{http.MethodDelete, "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/videos/123e4567-e89b-12d3-a456-426614174001"},
+	} {
+		req := httptest.NewRequest(removed.method, removed.path, nil)
+		_, got := mux.Handler(req)
+		if got != "" {
+			t.Errorf("%s %s should be unregistered, got pattern %q", removed.method, removed.path, got)
+		}
+	}
+}
+
+func TestMyFacilitiesAuthAndTypeValidation(t *testing.T) {
+	signer, _ := jwt.NewSigner("Zzzzz7xT2sQf6bR8mZ0nY5cJ1hW4eD2xPqRsNmLkJhGfEdCbA9Z8Y7W6V5U4T3", 24*time.Hour)
+	h := &Handler{signer: signer}
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	// 1. Unauthenticated -> 401
+	recUnauth := httptest.NewRecorder()
+	mux.ServeHTTP(recUnauth, httptest.NewRequest(http.MethodGet, "/api/v1/facilities/my-facilities", nil))
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated got %d, want 401", recUnauth.Code)
+	}
+
+	// 2. Customer role -> 403
+	custTok, _ := signer.Generate("cust@example.com", "5", "ROLE_CUSTOMER")
+	reqCust := httptest.NewRequest(http.MethodGet, "/api/v1/facilities/my-facilities", nil)
+	reqCust.Header.Set("Authorization", "Bearer "+custTok)
+	recCust := httptest.NewRecorder()
+	mux.ServeHTTP(recCust, reqCust)
+	if recCust.Code != http.StatusForbidden {
+		t.Fatalf("customer got %d, want 403", recCust.Code)
+	}
+
+	// 3. Owner with invalid ?type= -> 400
+	ownerTok, _ := signer.Generate("owner@example.com", "10", "ROLE_HALL_OWNER")
+	reqBadType := httptest.NewRequest(http.MethodGet, "/api/v1/facilities/my-facilities?type=RESORT", nil)
+	reqBadType.Header.Set("Authorization", "Bearer "+ownerTok)
+	recBadType := httptest.NewRecorder()
+	mux.ServeHTTP(recBadType, reqBadType)
+	if recBadType.Code != http.StatusBadRequest {
+		t.Fatalf("invalid type got %d (%s), want 400", recBadType.Code, recBadType.Body.String())
+	}
+}
+
+func makeMultipartFileHeader(t *testing.T, field, filename string, data []byte) *multipart.FileHeader {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	pw, err := mw.CreateFormFile(field, filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pw.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	if err := req.ParseMultipartForm(1 << 20); err != nil {
+		t.Fatal(err)
+	}
+	return req.MultipartForm.File[field][0]
+}
+
+func TestAddMediaAuthAndDetectKind(t *testing.T) {
+	signer, _ := jwt.NewSigner("Zzzzz7xT2sQf6bR8mZ0nY5cJ1hW4eD2xPqRsNmLkJhGfEdCbA9Z8Y7W6V5U4T3", 24*time.Hour)
+	h := &Handler{signer: signer}
+	mux := http.NewServeMux()
+	h.RegisterMedia(mux)
+
+	// 1. Unauthenticated -> 401
+	recUnauth := httptest.NewRecorder()
+	mux.ServeHTTP(recUnauth, httptest.NewRequest(http.MethodPost, "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/media", nil))
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated got %d, want 401", recUnauth.Code)
+	}
+
+	// 2. Customer role -> 403
+	custTok, _ := signer.Generate("cust@example.com", "5", "ROLE_CUSTOMER")
+	reqCust := httptest.NewRequest(http.MethodPost, "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/media", nil)
+	reqCust.Header.Set("Authorization", "Bearer "+custTok)
+	recCust := httptest.NewRecorder()
+	mux.ServeHTTP(recCust, reqCust)
+	if recCust.Code != http.StatusForbidden {
+		t.Fatalf("customer got %d, want 403", recCust.Code)
+	}
+
+	// 3. Invalid facility UUID -> 400
+	ownerTok, _ := signer.Generate("owner@example.com", "10", "ROLE_HALL_OWNER")
+	reqBadID := httptest.NewRequest(http.MethodPost, "/api/v1/facilities/not-a-uuid/media", nil)
+	reqBadID.Header.Set("Authorization", "Bearer "+ownerTok)
+	recBadID := httptest.NewRecorder()
+	mux.ServeHTTP(recBadID, reqBadID)
+	if recBadID.Code != http.StatusBadRequest {
+		t.Fatalf("invalid id got %d, want 400", recBadID.Code)
+	}
+
+	// 4. Sniffing detects image, video, and rejects unsupported types
+	pngHeader := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13}
+	if kind, err := detectMediaKind(makeMultipartFileHeader(t, "media", "photo.bin", pngHeader)); err != nil || kind != storage.Image {
+		t.Fatalf("png sniff got kind=%v err=%v, want Image/nil", kind, err)
+	}
+
+	mp4Header := []byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2', 0, 0, 0, 0, 'm', 'p', '4', '2', 'i', 's', 'o', 'm'}
+	if kind, err := detectMediaKind(makeMultipartFileHeader(t, "media", "clip.bin", mp4Header)); err != nil || kind != storage.Video {
+		t.Fatalf("mp4 sniff got kind=%v err=%v, want Video/nil", kind, err)
+	}
+
+	htmlPayload := []byte("<html><script>alert(1)</script></html>")
+	if _, err := detectMediaKind(makeMultipartFileHeader(t, "media", "fake.jpg", htmlPayload)); err == nil {
+		t.Fatal("expected html disguised as jpg to be rejected")
+	}
+}
+
+func TestReorderMediaAuth(t *testing.T) {
+	signer, _ := jwt.NewSigner("Zzzzz7xT2sQf6bR8mZ0nY5cJ1hW4eD2xPqRsNmLkJhGfEdCbA9Z8Y7W6V5U4T3", 24*time.Hour)
+	h := &Handler{signer: signer}
+	mux := http.NewServeMux()
+	h.RegisterMedia(mux)
+
+	// 1. Unauthenticated -> 401
+	recUnauth := httptest.NewRecorder()
+	mux.ServeHTTP(recUnauth, httptest.NewRequest(http.MethodPut, "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/media/reorder", nil))
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated got %d, want 401", recUnauth.Code)
+	}
+
+	// 2. Customer role -> 403
+	custTok, _ := signer.Generate("cust@example.com", "5", "ROLE_CUSTOMER")
+	reqCust := httptest.NewRequest(http.MethodPut, "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/media/reorder", nil)
+	reqCust.Header.Set("Authorization", "Bearer "+custTok)
+	recCust := httptest.NewRecorder()
+	mux.ServeHTTP(recCust, reqCust)
+	if recCust.Code != http.StatusForbidden {
+		t.Fatalf("customer got %d, want 403", recCust.Code)
+	}
+
+	// 3. Invalid facility UUID -> 400
+	ownerTok, _ := signer.Generate("owner@example.com", "10", "ROLE_HALL_OWNER")
+	reqBadID := httptest.NewRequest(http.MethodPut, "/api/v1/facilities/not-a-uuid/media/reorder", nil)
+	reqBadID.Header.Set("Authorization", "Bearer "+ownerTok)
+	recBadID := httptest.NewRecorder()
+	mux.ServeHTTP(recBadID, reqBadID)
+	if recBadID.Code != http.StatusBadRequest {
+		t.Fatalf("invalid id got %d, want 400", recBadID.Code)
+	}
+}
+
+func TestDeleteMediaAuth(t *testing.T) {
+	signer, _ := jwt.NewSigner("Zzzzz7xT2sQf6bR8mZ0nY5cJ1hW4eD2xPqRsNmLkJhGfEdCbA9Z8Y7W6V5U4T3", 24*time.Hour)
+	h := &Handler{signer: signer}
+	mux := http.NewServeMux()
+	h.RegisterMedia(mux)
+
+	target := "/api/v1/facilities/123e4567-e89b-12d3-a456-426614174000/media/123e4567-e89b-12d3-a456-426614174001"
+
+	// 1. Unauthenticated -> 401
+	recUnauth := httptest.NewRecorder()
+	mux.ServeHTTP(recUnauth, httptest.NewRequest(http.MethodDelete, target, nil))
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated got %d, want 401", recUnauth.Code)
+	}
+
+	// 2. Customer role -> 403
+	custTok, _ := signer.Generate("cust@example.com", "5", "ROLE_CUSTOMER")
+	reqCust := httptest.NewRequest(http.MethodDelete, target, nil)
+	reqCust.Header.Set("Authorization", "Bearer "+custTok)
+	recCust := httptest.NewRecorder()
+	mux.ServeHTTP(recCust, reqCust)
+	if recCust.Code != http.StatusForbidden {
+		t.Fatalf("customer got %d, want 403", recCust.Code)
+	}
+
+	// 3. Invalid facility UUID -> 400
+	ownerTok, _ := signer.Generate("owner@example.com", "10", "ROLE_HALL_OWNER")
+	reqBadID := httptest.NewRequest(http.MethodDelete, "/api/v1/facilities/not-a-uuid/media/123e4567-e89b-12d3-a456-426614174001", nil)
+	reqBadID.Header.Set("Authorization", "Bearer "+ownerTok)
+	recBadID := httptest.NewRecorder()
+	mux.ServeHTTP(recBadID, reqBadID)
+	if recBadID.Code != http.StatusBadRequest {
+		t.Fatalf("invalid id got %d, want 400", recBadID.Code)
 	}
 }
 

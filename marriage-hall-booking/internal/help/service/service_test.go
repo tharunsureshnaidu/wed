@@ -176,12 +176,17 @@ func TestSubmit_Validation_RejectsEmptyOrWhitespace(t *testing.T) {
 
 func TestSubmit_Validation_RejectsTooLongMessage(t *testing.T) {
 	svc := helpsvc.New(&mockHelpRepo{})
-	longMsg := strings.Repeat("A", 2001)
+	longMsg := strings.Repeat("A", 251)
 
 	req := dto.CreateHelpMessageRequest{Message: longMsg}
 	_, err := svc.Submit(context.Background(), 100, req)
 	if err == nil {
-		t.Fatal("expected error for message exceeding 2000 chars, got nil")
+		t.Fatal("expected error for message exceeding 250 chars, got nil")
+	}
+
+	exactLimitMsg := strings.Repeat("A", 250)
+	if _, err := svc.Submit(context.Background(), 100, dto.CreateHelpMessageRequest{Message: exactLimitMsg}); err != nil {
+		t.Fatalf("expected 250-char message to succeed, got %v", err)
 	}
 }
 

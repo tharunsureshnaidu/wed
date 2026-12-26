@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/mail"
 	"strings"
 
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/auth/domain"
@@ -33,7 +34,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/auth/register/verify-email", h.verifyOtp)
 	mux.HandleFunc("POST /api/v1/auth/register/verify-phone", h.verifyOtp)
 	mux.HandleFunc("POST /api/v1/auth/login", h.login)
-	mux.HandleFunc("POST /api/v1/auth/google", h.googleLogin)
+	mux.HandleFunc("POST /api/v1/auth/portal/login", h.portalLogin)
 	mux.HandleFunc("POST /api/v1/auth/otp/resend", h.resendOtp)
 	mux.HandleFunc("POST /api/v1/auth/refresh", h.refresh)
 	mux.HandleFunc("POST /api/v1/auth/logout", h.logout)
@@ -42,6 +43,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 
 	authed := middleware.RequireAuth(h.signer)
 	mux.Handle("POST /api/v1/auth/logout/all-devices", authed(http.HandlerFunc(h.logoutAll)))
+	mux.Handle("GET /api/v1/auth/me/access", authed(http.HandlerFunc(h.meAccess)))
 }
 
 // --- request bodies, field names identical to the Java DTOs ---
@@ -91,8 +93,9 @@ type loginReq struct {
 	AcceptTerms *bool  `json:"acceptTerms"`
 }
 
-type googleLoginReq struct {
-	IDToken string `json:"idToken"`
+type portalLoginReq struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
 }
 
 type verifyOtpReq struct {
@@ -222,24 +225,54 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	response.OK(w, "Login successful", res)
 }
 
-func (h *Handler) googleLogin(w http.ResponseWriter, r *http.Request) {
-	var req googleLoginReq
+func (h *Handler) portalLogin(w http.ResponseWriter, r *http.Request) {
+	var req portalLoginReq
 	if !decode(w, r, &req) {
 		return
 	}
+	email := strings.TrimSpace(req.Email)
 	var e validate.Errors
-	e.Required("idToken", req.IDToken)
+	e.Required("Email", email)
+	if email != "" {
+		e.MaxLength("Email", &email, 255)
+		if !isStrictEmail(email) {
+			e = append(e, "Invalid email format")
+		}
+	}
+	e.Required("Password", req.Password)
 	if len(e) > 0 {
 		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
 		return
 	}
 
-	res, err := h.svc.LoginWithGoogle(r.Context(), req.IDToken, ip(r), r.UserAgent())
+	res, err := h.svc.PortalLogin(r.Context(), email, req.Password, ip(r), r.UserAgent())
 	if err != nil {
 		fail(w, err)
 		return
 	}
 	response.OK(w, "Login successful", res)
+}
+
+func (h *Handler) meAccess(w http.ResponseWriter, r *http.Request) {
+	userID, ok := middleware.UserID(r.Context())
+	if !ok {
+		response.Error(w, http.StatusUnauthorized, "Authentication required", "UNAUTHORIZED")
+		return
+	}
+	res, err := h.svc.PortalAccess(r.Context(), userID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	response.OK(w, "Access retrieved successfully", res)
+}
+
+func isStrictEmail(email string) bool {
+	if strings.ContainsAny(email, "<> \t\r\n") {
+		return false
+	}
+	addr, err := mail.ParseAddress(email)
+	return err == nil && strings.EqualFold(addr.Address, email)
 }
 
 func (h *Handler) verifyOtp(w http.ResponseWriter, r *http.Request) {

@@ -86,9 +86,6 @@ func (c Config) Validate() []string {
 	if p := os.Getenv("DB_PASSWORD"); p == "" || p == "postgres" {
 		add("DB_PASSWORD is missing or set to default 'postgres': anyone who reaches the database port owns every account and payment")
 	}
-	if s := notify.FromEnv(nil); !s[notify.Email].Live() && !s[notify.SMS].Live() {
-		add("no email (SMTP_HOST/SMTP_FROM) or SMS (TWILIO_SID/TWILIO_TOKEN/TWILIO_FROM) sender is configured: OTPs and reset links could never be delivered, so vendors could never verify and nobody could reset a password")
-	}
 	// Local disk loses every upload on redeploy and is invisible to a second
 	// host - including the worker, which reads spooled media by path.
 	if os.Getenv("AWS_S3_BUCKET") == "" {
@@ -103,6 +100,23 @@ func (c Config) Validate() []string {
 	}
 
 	return problems
+}
+
+// NotificationWarnings reports unconfigured or mocked notification channels as
+// non-fatal startup warnings so missing vendor credentials never block startup.
+func (c Config) NotificationWarnings() []string {
+	senders := notify.FromEnv(nil)
+	var warnings []string
+	if !senders[notify.Email].Live() && !senders[notify.SMS].Live() {
+		warnings = append(warnings, "no live Email or SMS provider is configured; OTPs and verification links will be mocked or skipped rather than externally delivered")
+	}
+	for _, ch := range []notify.Channel{notify.Email, notify.SMS, notify.WhatsApp, notify.Push} {
+		desc := senders[ch].Descriptor()
+		if len(desc.MissingConfig) > 0 {
+			warnings = append(warnings, fmt.Sprintf("%s (%s) missing credentials: %s", ch, desc.Provider, strings.Join(desc.MissingConfig, ", ")))
+		}
+	}
+	return warnings
 }
 
 func (c Config) validateCashfree(add func(string, ...any)) {

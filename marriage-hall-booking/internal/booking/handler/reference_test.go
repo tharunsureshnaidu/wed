@@ -21,14 +21,14 @@ func TestReferenceRoutesRegistered(t *testing.T) {
 	mux := http.NewServeMux()
 	h.Register(mux)
 
-	// Check reference route
+	// Check removed reference route is no longer registered
 	req := httptest.NewRequest("GET", "/api/v1/bookings/reference/BK-A1B2C3D4E5", nil)
 	_, pattern := mux.Handler(req)
-	if pattern != "GET /api/v1/bookings/reference/{ref}" {
-		t.Errorf("expected pattern 'GET /api/v1/bookings/reference/{ref}', got %q", pattern)
+	if pattern == "GET /api/v1/bookings/reference/{ref}" {
+		t.Errorf("removed route 'GET /api/v1/bookings/reference/{ref}' should not be registered")
 	}
 
-	// Check standard ID route
+	// Check standard ID route (which also handles reference IDs like BK-...)
 	req2 := httptest.NewRequest("GET", "/api/v1/bookings/BK-A1B2C3D4E5", nil)
 	_, pattern2 := mux.Handler(req2)
 	if pattern2 != "GET /api/v1/bookings/{id}" {

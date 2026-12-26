@@ -40,11 +40,6 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /decline/{token}", h.declineConfirmPage)
 	mux.HandleFunc("POST /decline/{token}", h.declineByToken)
 
-	// Device tokens for push. Authenticated: a token is bound to the user who
-	// registered it, so one account cannot be pushed to by another's install.
-	mux.Handle("POST /api/v1/devices", auth(http.HandlerFunc(h.registerDevice)))
-	mux.Handle("DELETE /api/v1/devices/{token}", auth(http.HandlerFunc(h.deleteDevice)))
-
 	// The in-app notification feed. Read-your-own only: every query is scoped
 	// to the caller, so an id from someone else's feed matches nothing.
 	mux.Handle("GET /api/v1/notifications", auth(http.HandlerFunc(h.list)))
@@ -86,53 +81,6 @@ func (h *Handler) declineByToken(w http.ResponseWriter, r *http.Request) {
 	logger.Info("notify: declined via link", "bookingId", bookingID, "role", role)
 	ackPage(w, http.StatusOK, "Booking declined",
 		"Our team has been notified and will contact the customer. You will not receive any more reminders for this booking.")
-}
-
-type deviceReq struct {
-	Token    string `json:"token"`
-	Platform string `json:"platform"`
-}
-
-func (h *Handler) registerDevice(w http.ResponseWriter, r *http.Request) {
-	var req deviceReq
-	if !httpx.Decode(w, r, &req) {
-		return
-	}
-	var e validate.Errors
-	e.Required("Device token", req.Token)
-	if len(req.Token) > 255 {
-		e = append(e, "Device token is too long")
-	}
-	platform := strings.ToUpper(strings.TrimSpace(req.Platform))
-	switch platform {
-	case "ANDROID", "IOS", "WEB":
-	default:
-		e = append(e, "Platform must be ANDROID, IOS or WEB")
-	}
-	if len(e) > 0 {
-		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
-		return
-	}
-	userID, _ := middleware.UserID(r.Context())
-	if err := h.svc.RegisterDevice(r.Context(), userID, req.Token, platform); err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	response.OK(w, "Device registered for push notifications", nil)
-}
-
-func (h *Handler) deleteDevice(w http.ResponseWriter, r *http.Request) {
-	userID, _ := middleware.UserID(r.Context())
-	n, err := h.svc.DeleteDevice(r.Context(), userID, r.PathValue("token"))
-	if err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	if n == 0 {
-		response.Error(w, http.StatusNotFound, "Device not found", "NOT_FOUND")
-		return
-	}
-	response.OK(w, "Device removed", nil)
 }
 
 // ackByToken redeems a one-tap link and renders a page, not JSON - the caller

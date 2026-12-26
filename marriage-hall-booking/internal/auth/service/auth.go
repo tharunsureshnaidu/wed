@@ -85,11 +85,27 @@ func (v *defaultGoogleVerifier) Verify(ctx context.Context, tokenString string) 
 	return claims, nil
 }
 
+type PortalUserStore interface {
+	FindByEmail(ctx context.Context, email string) (*domain.User, error)
+	FindByID(ctx context.Context, id int64) (*domain.User, error)
+	ClearExpiredLock(ctx context.Context, userID int64) error
+	RecordFailedAttempt(ctx context.Context, identifier, ip, reason string, maxAttempts int, lockFor time.Duration) error
+	RecordSuccessfulAttempt(ctx context.Context, identifier, ip string) error
+	RecordPortalDeniedAttempt(ctx context.Context, identifier, ip, reason string) error
+}
+
+type PortalTokenIssuer interface {
+	Issue(ctx context.Context, u *domain.User, ip, device string) (access, refresh string, err error)
+}
+
 type AuthService struct {
-	repo     *repository.Repo
-	otp      *OtpService
-	tokens   *TokenService
-	resetURL string
+	repo        *repository.Repo
+	portalUsers PortalUserStore
+	otp         *OtpService
+	tokens      *TokenService
+	tokenIssuer PortalTokenIssuer
+	rbac        RBACStore
+	resetURL    string
 
 	googleVerifier GoogleVerifier
 
@@ -114,13 +130,51 @@ func (s *AuthService) SetGoogleVerifier(v GoogleVerifier) {
 }
 
 func NewAuthService(repo *repository.Repo, otp *OtpService, tokens *TokenService, resetURL string) *AuthService {
-	return &AuthService{repo: repo, otp: otp, tokens: tokens, resetURL: resetURL}
+	s := &AuthService{repo: repo, otp: otp, tokens: tokens, resetURL: resetURL}
+	if repo != nil {
+		s.portalUsers = repo
+		s.rbac = repo
+	}
+	if tokens != nil {
+		s.tokenIssuer = tokens
+	}
+	return s
+}
+
+func (s *AuthService) SetRBAC(rbac RBACStore) {
+	s.rbac = rbac
+}
+
+// SetPortalStores configures the user, token, and RBAC dependencies used by
+// portal authentication.
+func (s *AuthService) SetPortalStores(users PortalUserStore, issuer PortalTokenIssuer, rbac RBACStore) {
+	s.portalUsers = users
+	s.tokenIssuer = issuer
+	s.rbac = rbac
 }
 
 type AuthResult struct {
 	AccessToken  string   `json:"accessToken"`
 	RefreshToken string   `json:"refreshToken"`
 	User         UserView `json:"user"`
+}
+
+// PortalAuthResult is returned by POST /api/v1/auth/portal/login for Admin and
+// Vendor accounts with resolved DB permission keys.
+type PortalAuthResult struct {
+	AccessToken  string                `json:"accessToken"`
+	RefreshToken string                `json:"refreshToken"`
+	Permissions  []string              `json:"permissions"`
+	Vendor       *domain.VendorSummary `json:"vendor,omitempty"`
+	User         UserView              `json:"user"`
+}
+
+// PortalAccessResult is returned by GET /api/v1/auth/me/access for live
+// permission refreshes on active Admin or Vendor sessions.
+type PortalAccessResult struct {
+	Permissions []string              `json:"permissions"`
+	Vendor      *domain.VendorSummary `json:"vendor,omitempty"`
+	User        UserView              `json:"user"`
 }
 
 type UserView struct {
@@ -347,6 +401,7 @@ func (s *AuthService) Login(ctx context.Context, identifier, password, ip, devic
 	return s.issue(ctx, u, ip, device)
 }
 
+<<<<<<< HEAD
 // RecordTermsAcceptance persists explicit Terms & Conditions / Privacy Policy
 // consent for an authenticated user (non-fatal audit update on login/signup).
 func (s *AuthService) RecordTermsAcceptance(ctx context.Context, userID int64) {
@@ -355,6 +410,136 @@ func (s *AuthService) RecordTermsAcceptance(ctx context.Context, userID int64) {
 	}
 	if err := s.repo.RecordTermsAcceptance(ctx, userID); err != nil {
 		logger.Error("record terms acceptance", "userId", userID, logger.Err(err))
+=======
+// PortalLogin authenticates Admin (ROLE_SUPER_ADMIN, ROLE_ADMIN, ROLE_STAFF)
+// and Vendor (ROLE_HALL_OWNER) users by email and password, detects their role
+// internally, and returns JWT tokens alongside resolved permission keys.
+//
+// Role validation runs strictly AFTER password verification so attackers cannot
+// enumerate which emails belong to admins, vendors, or customers.
+func (s *AuthService) PortalLogin(ctx context.Context, email, password, ip, device string) (*PortalAuthResult, error) {
+	if s.portalUsers == nil || s.tokenIssuer == nil || s.rbac == nil {
+		return nil, apperr.Internal("CONFIG_ERROR", "Portal authentication is not configured")
+	}
+	email = strings.TrimSpace(email)
+	u, err := s.portalUsers.FindByEmail(ctx, email)
+	if errors.Is(err, repository.ErrNotFound) {
+		bcrypt.CompareHashAndPassword(decoyHash, []byte(password))
+		s.recordPortalFailure(ctx, email, ip, "User not found")
+		return nil, apperr.Unauthorized("INVALID_CREDENTIALS", invalidCredentials)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	if u.AccountLockedUntil != nil && u.AccountLockedUntil.After(time.Now()) {
+		bcrypt.CompareHashAndPassword(decoyHash, []byte(password))
+		s.recordPortalFailure(ctx, email, ip, "Account locked")
+		return nil, apperr.Unauthorized("INVALID_CREDENTIALS", invalidCredentials)
+	}
+
+	if u.PasswordHash == "" {
+		bcrypt.CompareHashAndPassword(decoyHash, []byte(password))
+		s.recordPortalFailure(ctx, email, ip, "Password login not supported for OAuth account")
+		return nil, apperr.Unauthorized("INVALID_CREDENTIALS", invalidCredentials)
+	}
+
+	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) != nil {
+		s.recordPortalFailure(ctx, email, ip, "Invalid password")
+		return nil, apperr.Unauthorized("INVALID_CREDENTIALS", invalidCredentials)
+	}
+
+	if u.AccountLockedUntil != nil {
+		if err := s.portalUsers.ClearExpiredLock(ctx, u.ID); err != nil {
+			return nil, err
+		}
+	}
+	if err := canSignIn(u); err != nil {
+		return nil, err
+	}
+
+	effectiveRoles, isVendor, allowed := domain.ResolvePortalRoles(u.Roles)
+	if !allowed {
+		if logErr := s.portalUsers.RecordPortalDeniedAttempt(ctx, email, ip, "Role not allowed for portal"); logErr != nil {
+			logger.Error("record portal denied attempt", logger.Err(logErr))
+		}
+		return nil, apperr.Forbidden("ROLE_NOT_ALLOWED", "Only Admin or Vendor accounts can access this portal")
+	}
+
+	perms, vendor, err := s.resolvePortalContext(ctx, u.ID, effectiveRoles, isVendor)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.portalUsers.RecordSuccessfulAttempt(ctx, email, ip); err != nil {
+		return nil, err
+	}
+	access, refresh, err := s.tokenIssuer.Issue(ctx, u, ip, device)
+	if err != nil {
+		return nil, err
+	}
+	return &PortalAuthResult{
+		AccessToken:  access,
+		RefreshToken: refresh,
+		Permissions:  perms,
+		Vendor:       vendor,
+		User:         view(u),
+	}, nil
+}
+
+// PortalAccess resolves the live permission keys (and vendor snapshot if
+// applicable) for an already-authenticated Admin or Vendor session.
+func (s *AuthService) PortalAccess(ctx context.Context, userID int64) (*PortalAccessResult, error) {
+	if s.portalUsers == nil || s.rbac == nil {
+		return nil, apperr.Internal("CONFIG_ERROR", "Portal authentication is not configured")
+	}
+	u, err := s.portalUsers.FindByID(ctx, userID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil, apperr.Unauthorized("INVALID_TOKEN", "Invalid or expired token")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := canSignIn(u); err != nil {
+		return nil, err
+	}
+	effectiveRoles, isVendor, allowed := domain.ResolvePortalRoles(u.Roles)
+	if !allowed {
+		return nil, apperr.Forbidden("ROLE_NOT_ALLOWED", "Only Admin or Vendor accounts can access this portal")
+	}
+	perms, vendor, err := s.resolvePortalContext(ctx, u.ID, effectiveRoles, isVendor)
+	if err != nil {
+		return nil, err
+	}
+	return &PortalAccessResult{
+		Permissions: perms,
+		Vendor:      vendor,
+		User:        view(u),
+	}, nil
+}
+
+func (s *AuthService) resolvePortalContext(ctx context.Context, userID int64, effectiveRoles []string, isVendor bool) ([]string, *domain.VendorSummary, error) {
+	perms, err := s.rbac.PermissionsForRoles(ctx, effectiveRoles)
+	if err != nil {
+		return nil, nil, err
+	}
+	if perms == nil {
+		perms = []string{}
+	}
+	var vendor *domain.VendorSummary
+	if isVendor {
+		vendor, err = s.rbac.FindVendorSummaryByUserID(ctx, userID)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	return perms, vendor, nil
+}
+
+func (s *AuthService) recordPortalFailure(ctx context.Context, identifier, ip, reason string) {
+	if err := s.portalUsers.RecordFailedAttempt(ctx, identifier, ip, reason, maxFailedAttempts, lockoutDuration); err != nil {
+		logger.Error("record failed login attempt", logger.Err(err))
+>>>>>>> 427dcd19b6ce58c3d6b17745a51404cc8b168d51
 	}
 }
 

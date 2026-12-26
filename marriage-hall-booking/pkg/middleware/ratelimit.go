@@ -26,6 +26,7 @@ var exactBuckets = map[string]bucket{
 	"/api/v1/auth/register":        {"register", 5, time.Hour},
 	"/api/v1/auth/register/vendor": {"register", 5, time.Hour},
 	"/api/v1/auth/login":           {"login", 10, 15 * time.Minute},
+	"/api/v1/auth/portal/login":    {"login", 10, 15 * time.Minute},
 	"/api/v1/auth/otp/resend":      {"otp_resend", 3, 15 * time.Minute},
 	"/api/v1/auth/forgot-password": {"forgot_password", 3, time.Hour},
 	"/api/v1/contact-us":           {"contact_us", 10, time.Hour},
