@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/feedback/domain"
@@ -14,7 +15,10 @@ import (
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/httpx"
 )
 
-var ErrNotFound = errors.New("feedback not found")
+var (
+	ErrNotFound      = errors.New("feedback not found")
+	ErrAlreadyExists = errors.New("feedback already submitted")
+)
 
 // Repository defines the persistence interface for application feedback.
 type Repository interface {
@@ -55,6 +59,10 @@ func (r *pgxRepository) Create(ctx context.Context, f *domain.Feedback) (*domain
 		&res.Status, &res.AdminNote, &res.ResolvedBy, &res.ResolvedAt, &res.IsDeleted, &res.CreatedAt, &res.UpdatedAt,
 	)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return nil, ErrAlreadyExists
+		}
 		return nil, fmt.Errorf("create feedback: %w", err)
 	}
 	return &res, nil

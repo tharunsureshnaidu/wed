@@ -2,7 +2,9 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -27,6 +29,7 @@ import (
 type Handler struct {
 	db     *pgxpool.Pool
 	signer *jwt.Signer
+	rbac   RBACStore
 
 	// OnStatusChange is called after an admin decision lands, so the affected
 	// user can be told. One hook rather than four: KYC decisions, facility
@@ -68,7 +71,12 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	admin := func(fn http.HandlerFunc) http.Handler {
 		return middleware.Chain(fn,
 			middleware.RequireAuth(h.signer),
-			middleware.RequireRole(domain.RoleAdmin))
+			middleware.RequireRole(domain.RoleAdmin, domain.RoleSuperAdmin))
+	}
+	superAdmin := func(fn http.HandlerFunc) http.Handler {
+		return middleware.Chain(fn,
+			middleware.RequireAuth(h.signer),
+			middleware.RequireRole(domain.RoleSuperAdmin))
 	}
 
 	mux.Handle("GET /api/v1/admin/dashboard", admin(h.dashboard))
@@ -85,7 +93,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/admin/facilities", admin(h.listFacilities))
 	mux.Handle("POST /api/v1/admin/facilities/{id}/approve", admin(h.approveFacility))
 	mux.Handle("POST /api/v1/admin/fraud-reports", admin(h.createFraudReport))
-	mux.Handle("POST /api/v1/admin/fraud-reports/{reportId}/resolve", admin(h.resolveFraudReport))
+	mux.Handle("GET /api/v1/admin/rbac/roles", superAdmin(h.listRBACRoles))
+	mux.Handle("PUT /api/v1/admin/rbac/roles/{roleName}/permissions", superAdmin(h.updateRolePermissions))
 }
 
 func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
@@ -141,13 +150,21 @@ type adminUser struct {
 
 func (h *Handler) listUsers(w http.ResponseWriter, r *http.Request) {
 	page, size := httpx.Page(r)
-	search := r.URL.Query().Get("search")
+	search := strings.TrimSpace(r.URL.Query().Get("search"))
+	status := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
+	role := normalizeRoleFilter(r.URL.Query().Get("role"))
 
 	var total int64
 	if err := h.db.QueryRow(r.Context(),
-		`SELECT count(*) FROM users
-		 WHERE ($1 = '' OR full_name ILIKE '%'||$1||'%' OR email ILIKE '%'||$1||'%'
-		        OR phone_number ILIKE '%'||$1||'%')`, search).Scan(&total); err != nil {
+		`SELECT count(*) FROM users u
+		 WHERE u.is_deleted = FALSE
+		   AND ($1 = '' OR u.full_name ILIKE '%'||$1||'%' OR u.email ILIKE '%'||$1||'%'
+		        OR u.phone_number ILIKE '%'||$1||'%')
+		   AND ($2 = '' OR u.status = $2)
+		   AND ($3 = '' OR EXISTS(
+		        SELECT 1 FROM user_roles ur JOIN roles ro ON ro.id = ur.role_id
+		        WHERE ur.user_id = u.id AND ro.role_name = $3))`,
+		search, status, role).Scan(&total); err != nil {
 		httpx.Fail(w, err)
 		return
 	}
@@ -158,9 +175,15 @@ func (h *Handler) listUsers(w http.ResponseWriter, r *http.Request) {
 		 FROM users u
 		 LEFT JOIN user_roles ur ON ur.user_id = u.id
 		 LEFT JOIN roles r ON r.id = ur.role_id
-		 WHERE ($1 = '' OR u.full_name ILIKE '%'||$1||'%' OR u.email ILIKE '%'||$1||'%'
+		 WHERE u.is_deleted = FALSE
+		   AND ($1 = '' OR u.full_name ILIKE '%'||$1||'%' OR u.email ILIKE '%'||$1||'%'
 		        OR u.phone_number ILIKE '%'||$1||'%')
-		 GROUP BY u.id ORDER BY u.id LIMIT $2 OFFSET $3`, search, size, httpx.Offset(page, size))
+		   AND ($2 = '' OR u.status = $2)
+		   AND ($3 = '' OR EXISTS(
+		        SELECT 1 FROM user_roles ur2 JOIN roles ro2 ON ro2.id = ur2.role_id
+		        WHERE ur2.user_id = u.id AND ro2.role_name = $3))
+		 GROUP BY u.id ORDER BY u.id LIMIT $4 OFFSET $5`,
+		search, status, role, size, httpx.Offset(page, size))
 	if err != nil {
 		httpx.Fail(w, err)
 		return
@@ -176,6 +199,10 @@ func (h *Handler) listUsers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out = append(out, u)
+	}
+	if err := rows.Err(); err != nil {
+		httpx.Fail(w, err)
+		return
 	}
 	response.OK(w, "Users retrieved successfully", httpx.NewPaged(out, page, size, total))
 }
@@ -368,6 +395,11 @@ func (h *Handler) updateUser(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, http.StatusNotFound, "User not found", "USER_NOT_FOUND")
 		return
 	}
+	// Closing an account ends the sessions already open, as blocking does.
+	// Refresh is refused by the status itself; the access token needs this.
+	if req.Status != nil && (*req.Status == "SUSPENDED" || *req.Status == "INACTIVE") {
+		middleware.RevokeAccessTokens(r.Context(), id)
+	}
 	response.OK(w, "User updated successfully", nil)
 }
 
@@ -383,36 +415,34 @@ func (h *Handler) deleteUser(w http.ResponseWriter, r *http.Request) {
 			"SELF_DELETE_FORBIDDEN")
 		return
 	}
-	tx, err := h.db.Begin(r.Context())
+	tag, err := h.db.Exec(r.Context(), `DELETE FROM users WHERE id = $1`, id)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			response.Error(w, http.StatusConflict,
+				"User has existing bookings, payments, or related records and cannot be permanently deleted",
+				"USER_HAS_DEPENDENCIES")
+			return
+		}
 		httpx.Fail(w, err)
 		return
 	}
-	defer tx.Rollback(r.Context())
-	if _, err := tx.Exec(r.Context(),
-		`UPDATE users SET is_deleted = TRUE, status = 'INACTIVE' WHERE id = $1`, id); err != nil {
-		httpx.Fail(w, err)
+	if tag.RowsAffected() == 0 {
+		response.Error(w, http.StatusNotFound, "User not found", "USER_NOT_FOUND")
 		return
 	}
-	if _, err := tx.Exec(r.Context(),
-		`UPDATE refresh_tokens SET revoked = TRUE WHERE user_id = $1`, id); err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		httpx.Fail(w, err)
-		return
-	}
+	middleware.RevokeAccessTokens(r.Context(), id)
 	response.OK(w, "User deleted successfully", nil)
 }
 
-// blockReq mirrors Java's BlockRequest: {id, type} where type is "user",
-// "HOTEL" or "MARRIAGE_HALL". userId is kept because that is what this endpoint
-// accepted before, and existing callers send it.
+// blockReq mirrors Java's BlockRequest: {id, type, action} where type is
+// "user", "HOTEL" or "MARRIAGE_HALL" and action is "BLOCK" or "UNBLOCK".
+// userId is kept for backward compatibility with existing callers.
 type blockReq struct {
 	ID     string `json:"id"`
 	Type   string `json:"type"`
 	UserID int64  `json:"userId"`
+	Action string `json:"action"`
 	Reason string `json:"reason"`
 }
 
@@ -422,25 +452,52 @@ func (h *Handler) blockUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A facility target: block and unblock the listing, as Java's toggleBlock
-	// does. Without this branch an admin could only ever block, never reverse
-	// it - the endpoint had no way back.
+	action := strings.ToUpper(req.Action)
+	if action != "BLOCK" && action != "UNBLOCK" {
+		response.Error(w, http.StatusBadRequest,
+			"action must be BLOCK or UNBLOCK", "VALIDATION_ERROR")
+		return
+	}
+
+	// A facility target: block or unblock the listing explicitly.
 	if t := venuetype.Stored(strings.ToUpper(req.Type)); t == venuetype.Hotel || t == venuetype.StoredHall {
 		if !httpx.ValidUUID(req.ID) {
 			response.Error(w, http.StatusBadRequest,
 				"id must be a facility id for this type", "VALIDATION_ERROR")
 			return
 		}
-		var status string
-		if err := h.db.QueryRow(r.Context(),
+		targetStatus := "BLOCKED"
+		if action == "UNBLOCK" {
+			targetStatus = "APPROVED"
+		}
+		var status, name string
+		var ownerID int64
+		err := h.db.QueryRow(r.Context(),
 			`UPDATE facilities
-			    SET status = CASE WHEN status = 'BLOCKED' THEN 'APPROVED' ELSE 'BLOCKED' END,
+			    SET status = $2,
 			        updated_at = CURRENT_TIMESTAMP
 			  WHERE id = $1 AND is_deleted = FALSE
-			  RETURNING status`, req.ID).Scan(&status); err != nil {
+			  RETURNING status, owner_id, name`, req.ID, targetStatus).Scan(&status, &ownerID, &name)
+		if errors.Is(err, pgx.ErrNoRows) {
 			response.Error(w, http.StatusNotFound, "Facility not found", "FACILITY_NOT_FOUND")
 			return
 		}
+		if err != nil {
+			httpx.Fail(w, err)
+			return
+		}
+		actor, _ := middleware.UserID(r.Context())
+		reason := strings.TrimSpace(req.Reason)
+		audit.Record(r.Context(), h.db, audit.Decision{
+			Actor: actor, Action: "SET_FACILITY_STATUS_" + status,
+			Entity: audit.EntityFacility, EntityID: req.ID,
+			Status: status, Reason: reason, IP: httpx.IP(r),
+			Extra: map[string]any{"name": name, "ownerId": ownerID},
+		})
+		h.notifyStatus(r.Context(), StatusChange{
+			Entity: "facility", EntityID: req.ID, UserID: ownerID,
+			Status: status, Reason: reason, Name: name,
+		})
 		if status == "BLOCKED" {
 			response.OK(w, "Facility blocked successfully", nil)
 		} else {
@@ -467,6 +524,11 @@ func (h *Handler) blockUser(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, http.StatusBadRequest, "userId is required", "VALIDATION_ERROR")
 		return
 	}
+	actor, _ := middleware.UserID(r.Context())
+	if actor != 0 && userID == actor && action == "BLOCK" {
+		response.Error(w, http.StatusBadRequest, "You cannot block your own account", "SELF_BLOCK_FORBIDDEN")
+		return
+	}
 
 	tx, err := h.db.Begin(r.Context())
 	if err != nil {
@@ -475,17 +537,24 @@ func (h *Handler) blockUser(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 
-	// Toggle in one statement: reading the status and then writing it would let
-	// two admins both read ACTIVE and both "block", the second silently undoing
-	// the first.
+	// Set the status explicitly based on the requested action.
+	targetStatus := "SUSPENDED"
+	if action == "UNBLOCK" {
+		targetStatus = "ACTIVE"
+	}
 	var status string
-	if err := tx.QueryRow(r.Context(),
+	err = tx.QueryRow(r.Context(),
 		`UPDATE users
-		    SET status = CASE WHEN status = 'SUSPENDED' THEN 'ACTIVE' ELSE 'SUSPENDED' END,
+		    SET status = $2,
 		        updated_at = CURRENT_TIMESTAMP
 		  WHERE id = $1 AND is_deleted = FALSE
-		  RETURNING status`, userID).Scan(&status); err != nil {
+		  RETURNING status`, userID, targetStatus).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
 		response.Error(w, http.StatusNotFound, "User not found", "USER_NOT_FOUND")
+		return
+	}
+	if err != nil {
+		httpx.Fail(w, err)
 		return
 	}
 
@@ -501,7 +570,6 @@ func (h *Handler) blockUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	actor, _ := middleware.UserID(r.Context())
 	if _, err := tx.Exec(r.Context(),
 		`INSERT INTO audit_logs (user_id, action, entity_name, entity_id, new_values, ip_address)
 		 VALUES ($1, $2, 'users', $3, $4, $5)`,
@@ -529,20 +597,29 @@ func (h *Handler) blockUser(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) listVendors(w http.ResponseWriter, r *http.Request) {
 	page, size := httpx.Page(r)
-	status := r.URL.Query().Get("status")
+	status := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
+	search := strings.TrimSpace(r.URL.Query().Get("search"))
 
 	var total int64
 	if err := h.db.QueryRow(r.Context(),
-		`SELECT count(*) FROM vendors WHERE is_deleted = FALSE
-		   AND ($1 = '' OR kyc_status = $1)`, status).Scan(&total); err != nil {
+		`SELECT count(*) FROM vendors v JOIN users u ON u.id = v.user_id
+		 WHERE v.is_deleted = FALSE
+		   AND ($1 = '' OR v.kyc_status = $1)
+		   AND ($2 = '' OR v.business_name ILIKE '%'||$2||'%' OR u.email ILIKE '%'||$2||'%'
+		        OR u.full_name ILIKE '%'||$2||'%')`,
+		status, search).Scan(&total); err != nil {
 		httpx.Fail(w, err)
 		return
 	}
 	rows, err := h.db.Query(r.Context(),
 		`SELECT v.id, v.user_id, v.business_name, v.kyc_status, u.email
 		 FROM vendors v JOIN users u ON u.id = v.user_id
-		 WHERE v.is_deleted = FALSE AND ($1 = '' OR v.kyc_status = $1)
-		 ORDER BY v.created_at DESC LIMIT $2 OFFSET $3`, status, size, httpx.Offset(page, size))
+		 WHERE v.is_deleted = FALSE
+		   AND ($1 = '' OR v.kyc_status = $1)
+		   AND ($2 = '' OR v.business_name ILIKE '%'||$2||'%' OR u.email ILIKE '%'||$2||'%'
+		        OR u.full_name ILIKE '%'||$2||'%')
+		 ORDER BY v.created_at DESC LIMIT $3 OFFSET $4`,
+		status, search, size, httpx.Offset(page, size))
 	if err != nil {
 		httpx.Fail(w, err)
 		return
@@ -565,15 +642,67 @@ func (h *Handler) listVendors(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, v)
 	}
+	if err := rows.Err(); err != nil {
+		httpx.Fail(w, err)
+		return
+	}
 	response.OK(w, "Vendors retrieved successfully", httpx.NewPaged(out, page, size, total))
 }
 
 func (h *Handler) approveKyc(w http.ResponseWriter, r *http.Request) {
-	h.setKyc(w, r, "APPROVED", "")
+	body, ok := decodeOptionalDecisionBody(w, r)
+	if !ok {
+		return
+	}
+	reason := strings.TrimSpace(body.Reason)
+	if reason == "" {
+		reason = strings.TrimSpace(r.URL.Query().Get("reason"))
+	}
+	h.setKyc(w, r, "APPROVED", reason)
 }
 
 func (h *Handler) rejectKyc(w http.ResponseWriter, r *http.Request) {
-	h.setKyc(w, r, "REJECTED", r.URL.Query().Get("reason"))
+	body, ok := decodeOptionalDecisionBody(w, r)
+	if !ok {
+		return
+	}
+	reason := strings.TrimSpace(body.Reason)
+	if reason == "" {
+		reason = strings.TrimSpace(r.URL.Query().Get("reason"))
+	}
+	h.setKyc(w, r, "REJECTED", reason)
+}
+
+type decisionBody struct {
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+}
+
+func decodeOptionalDecisionBody(w http.ResponseWriter, r *http.Request) (decisionBody, bool) {
+	var body decisionBody
+	if r.Body == nil || r.ContentLength == 0 {
+		return body, true
+	}
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body)
+	if errors.Is(err, io.EOF) {
+		return body, true
+	}
+	if err != nil {
+		response.Error(w, http.StatusBadRequest, "Malformed JSON request body", "BAD_REQUEST")
+		return body, false
+	}
+	return body, true
+}
+
+func normalizeRoleFilter(raw string) string {
+	r := strings.ToUpper(strings.TrimSpace(raw))
+	if r == "" {
+		return ""
+	}
+	if !strings.HasPrefix(r, "ROLE_") {
+		r = "ROLE_" + r
+	}
+	return r
 }
 
 func (h *Handler) setKyc(w http.ResponseWriter, r *http.Request, status, reason string) {
@@ -610,8 +739,12 @@ func (h *Handler) setKyc(w http.ResponseWriter, r *http.Request, status, reason 
 		err := h.db.QueryRow(r.Context(),
 			`SELECT COALESCE(kyc_status,'NONE') FROM vendors
 			  WHERE id = $1 AND is_deleted = FALSE`, vendorID).Scan(&current)
-		if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
 			response.Error(w, http.StatusNotFound, "Vendor not found", "VENDOR_NOT_FOUND")
+			return
+		}
+		if err != nil {
+			httpx.Fail(w, err)
 			return
 		}
 		response.Error(w, http.StatusBadRequest,
@@ -635,13 +768,28 @@ func (h *Handler) setKyc(w http.ResponseWriter, r *http.Request, status, reason 
 
 func (h *Handler) listFacilities(w http.ResponseWriter, r *http.Request) {
 	page, size := httpx.Page(r)
+	rawType := strings.TrimSpace(r.URL.Query().Get("type"))
+	storedType := ""
+	if rawType != "" {
+		upperType := strings.ToUpper(rawType)
+		if !venuetype.Valid(upperType) {
+			response.Error(w, http.StatusBadRequest, "type must be HOTEL or HALL", "VALIDATION_ERROR")
+			return
+		}
+		storedType = venuetype.Stored(upperType)
+	}
+	status := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
+	search := strings.TrimSpace(r.URL.Query().Get("search"))
+
 	rows, err := h.db.Query(r.Context(),
-		`SELECT id, name, type, status, owner_id, COALESCE(city,'')
-		 FROM facilities WHERE is_deleted = FALSE
-		   AND ($1 = '' OR type = $1)
-		   AND ($2 = '' OR name ILIKE '%'||$2||'%')
-		 ORDER BY created_at DESC LIMIT $3 OFFSET $4`,
-		r.URL.Query().Get("type"), r.URL.Query().Get("search"), size, httpx.Offset(page, size))
+		`SELECT f.id, f.name, f.type, f.status, f.owner_id, COALESCE(f.city,''), count(*) OVER (),
+		        (SELECT url FROM facility_images WHERE facility_id = f.id AND COALESCE(status,'READY') <> 'FAILED' ORDER BY is_cover DESC, sort_order ASC, created_at ASC LIMIT 1)
+		 FROM facilities f WHERE f.is_deleted = FALSE
+		   AND ($1 = '' OR f.type = $1)
+		   AND ($2 = '' OR f.status = $2)
+		   AND ($3 = '' OR f.name ILIKE '%'||$3||'%' OR f.city ILIKE '%'||$3||'%')
+		 ORDER BY f.created_at DESC LIMIT $4 OFFSET $5`,
+		storedType, status, search, size, httpx.Offset(page, size))
 	if err != nil {
 		httpx.Fail(w, err)
 		return
@@ -649,24 +797,30 @@ func (h *Handler) listFacilities(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 
 	type row struct {
-		ID      string `json:"id"`
-		Name    string `json:"name"`
-		Type    string `json:"type"`
-		Status  string `json:"status"`
-		OwnerID int64  `json:"ownerId"`
-		City    string `json:"city"`
+		ID         string  `json:"id"`
+		Name       string  `json:"name"`
+		Type       string  `json:"type"`
+		Status     string  `json:"status"`
+		OwnerID    int64   `json:"ownerId"`
+		City       string  `json:"city"`
+		CoverImage *string `json:"coverImage"`
 	}
 	out := []row{}
+	var total int64 // the page length was reported before, so totalPages was always 1
 	for rows.Next() {
 		var f row
-		if err := rows.Scan(&f.ID, &f.Name, &f.Type, &f.Status, &f.OwnerID, &f.City); err != nil {
+		if err := rows.Scan(&f.ID, &f.Name, &f.Type, &f.Status, &f.OwnerID, &f.City, &total, &f.CoverImage); err != nil {
 			httpx.Fail(w, err)
 			return
 		}
 		f.Type = venuetype.API(f.Type)
 		out = append(out, f)
 	}
-	response.OK(w, "Facilities retrieved successfully", httpx.NewPaged(out, page, size, int64(len(out))))
+	if err := rows.Err(); err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	response.OK(w, "Facilities retrieved successfully", httpx.NewPaged(out, page, size, total))
 }
 
 func (h *Handler) approveFacility(w http.ResponseWriter, r *http.Request) {
@@ -675,9 +829,20 @@ func (h *Handler) approveFacility(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, http.StatusBadRequest, "Invalid facility id", "VALIDATION_ERROR")
 		return
 	}
-	status := r.URL.Query().Get("status")
+	body, ok := decodeOptionalDecisionBody(w, r)
+	if !ok {
+		return
+	}
+	status := strings.ToUpper(strings.TrimSpace(body.Status))
+	if status == "" {
+		status = strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
+	}
 	if status == "" {
 		status = "APPROVED"
+	}
+	reason := strings.TrimSpace(body.Reason)
+	if reason == "" {
+		reason = strings.TrimSpace(r.URL.Query().Get("reason"))
 	}
 	switch status {
 	case "APPROVED", "REJECTED", "BLOCKED", "PENDING":
@@ -701,9 +866,16 @@ func (h *Handler) approveFacility(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, err)
 		return
 	}
+	actor, _ := middleware.UserID(r.Context())
+	audit.Record(r.Context(), h.db, audit.Decision{
+		Actor: actor, Action: "SET_FACILITY_STATUS_" + status,
+		Entity: audit.EntityFacility, EntityID: id,
+		Status: status, Reason: reason, IP: httpx.IP(r),
+		Extra: map[string]any{"name": name, "ownerId": ownerID},
+	})
 	h.notifyStatus(r.Context(), StatusChange{
 		Entity: "facility", EntityID: id, UserID: ownerID,
-		Status: status, Name: name,
+		Status: status, Reason: reason, Name: name,
 	})
 	response.OK(w, "Facility "+status, nil)
 }
@@ -736,33 +908,4 @@ func (h *Handler) createFraudReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.OK(w, "Fraud report created", map[string]string{"id": id})
-}
-
-func (h *Handler) resolveFraudReport(w http.ResponseWriter, r *http.Request) {
-	reportID := r.PathValue("reportId")
-	if !httpx.ValidUUID(reportID) {
-		response.Error(w, http.StatusBadRequest, "Invalid report id", "VALIDATION_ERROR")
-		return
-	}
-	status := r.URL.Query().Get("status")
-	switch status {
-	case "RESOLVED_CLEARED", "RESOLVED_ACTIONED":
-	default:
-		response.Error(w, http.StatusBadRequest,
-			"status must be RESOLVED_CLEARED or RESOLVED_ACTIONED", "VALIDATION_ERROR")
-		return
-	}
-	tag, err := h.db.Exec(r.Context(),
-		`UPDATE fraud_reports SET status = $2, resolution_note = $3,
-		    updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
-		reportID, status, r.URL.Query().Get("note"))
-	if err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	if tag.RowsAffected() == 0 {
-		response.Error(w, http.StatusNotFound, "Report not found", "REPORT_NOT_FOUND")
-		return
-	}
-	response.OK(w, "Fraud report resolved", nil)
 }

@@ -1,15 +1,17 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
+	"net/mail"
 	"strings"
 
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/auth/domain"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/auth/service"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/apperr"
+	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/httpx"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/jwt"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/logger"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/middleware"
@@ -32,16 +34,16 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/auth/register/verify-email", h.verifyOtp)
 	mux.HandleFunc("POST /api/v1/auth/register/verify-phone", h.verifyOtp)
 	mux.HandleFunc("POST /api/v1/auth/login", h.login)
+	mux.HandleFunc("POST /api/v1/auth/portal/login", h.portalLogin)
 	mux.HandleFunc("POST /api/v1/auth/otp/resend", h.resendOtp)
 	mux.HandleFunc("POST /api/v1/auth/refresh", h.refresh)
-	mux.HandleFunc("POST /api/v1/auth/login/refresh", h.refresh) // alias from the spec
 	mux.HandleFunc("POST /api/v1/auth/logout", h.logout)
 	mux.HandleFunc("POST /api/v1/auth/forgot-password", h.forgotPassword)
 	mux.HandleFunc("POST /api/v1/auth/reset-password", h.resetPassword)
 
 	authed := middleware.RequireAuth(h.signer)
 	mux.Handle("POST /api/v1/auth/logout/all-devices", authed(http.HandlerFunc(h.logoutAll)))
-	mux.Handle("GET /api/v1/auth/me", authed(http.HandlerFunc(h.me)))
+	mux.Handle("GET /api/v1/auth/me/access", authed(http.HandlerFunc(h.meAccess)))
 }
 
 // --- request bodies, field names identical to the Java DTOs ---
@@ -51,15 +53,18 @@ type registerReq struct {
 	Email       *string `json:"email"`
 	PhoneNumber *string `json:"phoneNumber"`
 	Password    string  `json:"password"`
-	Address     string  `json:"address,omitempty"`
+	// address is either one line ("Bangalore, Karnataka") or an object of
+	// optional parts; UnmarshalJSON sorts it into one of these.
+	Address      string           `json:"-"`
+	AddressParts *service.Address `json:"-"`
 }
 
 func (r *registerReq) UnmarshalJSON(data []byte) error {
 	type Alias registerReq
 	aux := &struct {
-		Name    *string `json:"name"`
-		Phone   *string `json:"phone"`
-		Address *string `json:"address"`
+		Name    *string         `json:"name"`
+		Phone   *string         `json:"phone"`
+		Address json.RawMessage `json:"address"`
 		*Alias
 	}{
 		Alias: (*Alias)(r),
@@ -73,8 +78,10 @@ func (r *registerReq) UnmarshalJSON(data []byte) error {
 	if r.PhoneNumber == nil && aux.Phone != nil {
 		r.PhoneNumber = aux.Phone
 	}
-	if aux.Address != nil {
-		r.Address = *aux.Address
+	if raw := bytes.TrimSpace(aux.Address); len(raw) > 0 && raw[0] == '{' {
+		return json.Unmarshal(raw, &r.AddressParts)
+	} else if len(raw) > 0 && string(raw) != "null" {
+		return json.Unmarshal(raw, &r.Address)
 	}
 	return nil
 }
@@ -82,6 +89,11 @@ func (r *registerReq) UnmarshalJSON(data []byte) error {
 type loginReq struct {
 	Identifier string `json:"identifier"`
 	Password   string `json:"password"`
+}
+
+type portalLoginReq struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
 }
 
 type verifyOtpReq struct {
@@ -137,6 +149,15 @@ func (h *Handler) doRegister(w http.ResponseWriter, r *http.Request, vendor bool
 	if addr != "" {
 		e.MaxLength("Address", &addr, 500)
 	}
+	req.AddressParts = cleanAddress(req.AddressParts)
+	if a := req.AddressParts; a != nil {
+		// The addresses table's column widths.
+		e.MaxLength("Street", a.Street, 255)
+		e.MaxLength("City", a.City, 100)
+		e.MaxLength("State", a.State, 100)
+		e.MaxLength("Zip code", a.ZipCode, 20)
+		e.MaxLength("Country", a.Country, 100)
+	}
 	if len(e) > 0 {
 		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
 		return
@@ -148,11 +169,12 @@ func (h *Handler) doRegister(w http.ResponseWriter, r *http.Request, vendor bool
 	}
 
 	in := service.RegisterInput{
-		FullName:    req.FullName,
-		Email:       req.Email,
-		PhoneNumber: req.PhoneNumber,
-		Address:     addrPtr,
-		Password:    req.Password,
+		FullName:     req.FullName,
+		Email:        req.Email,
+		PhoneNumber:  req.PhoneNumber,
+		Address:      addrPtr,
+		AddressParts: req.AddressParts,
+		Password:     req.Password,
 	}
 	var (
 		userView *service.UserView
@@ -189,6 +211,56 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.OK(w, "Login successful", res)
+}
+
+func (h *Handler) portalLogin(w http.ResponseWriter, r *http.Request) {
+	var req portalLoginReq
+	if !decode(w, r, &req) {
+		return
+	}
+	email := strings.TrimSpace(req.Email)
+	var e validate.Errors
+	e.Required("Email", email)
+	if email != "" {
+		e.MaxLength("Email", &email, 255)
+		if !isStrictEmail(email) {
+			e = append(e, "Invalid email format")
+		}
+	}
+	e.Required("Password", req.Password)
+	if len(e) > 0 {
+		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
+		return
+	}
+
+	res, err := h.svc.PortalLogin(r.Context(), email, req.Password, ip(r), r.UserAgent())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	response.OK(w, "Login successful", res)
+}
+
+func (h *Handler) meAccess(w http.ResponseWriter, r *http.Request) {
+	userID, ok := middleware.UserID(r.Context())
+	if !ok {
+		response.Error(w, http.StatusUnauthorized, "Authentication required", "UNAUTHORIZED")
+		return
+	}
+	res, err := h.svc.PortalAccess(r.Context(), userID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	response.OK(w, "Access retrieved successfully", res)
+}
+
+func isStrictEmail(email string) bool {
+	if strings.ContainsAny(email, "<> \t\r\n") {
+		return false
+	}
+	addr, err := mail.ParseAddress(email)
+	return err == nil && strings.EqualFold(addr.Address, email)
 }
 
 func (h *Handler) verifyOtp(w http.ResponseWriter, r *http.Request) {
@@ -229,7 +301,7 @@ func (h *Handler) resendOtp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	otpType := domain.OtpType(req.OtpType)
-	if !otpType.Valid() {
+	if !otpType.Valid() || otpType == domain.OtpPasswordReset {
 		response.Error(w, http.StatusBadRequest, "Invalid OTP type", "VALIDATION_ERROR")
 		return
 	}
@@ -322,16 +394,6 @@ func (h *Handler) resetPassword(w http.ResponseWriter, r *http.Request) {
 	response.OK(w, "Password reset successfully", nil)
 }
 
-func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
-	userID, _ := middleware.UserID(r.Context())
-	v, err := h.svc.Me(r.Context(), userID)
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	response.OK(w, "User retrieved successfully", v)
-}
-
 // --- helpers ---
 
 func decode(w http.ResponseWriter, r *http.Request, dst any) bool {
@@ -354,16 +416,30 @@ func fail(w http.ResponseWriter, err error) {
 	response.Error(w, http.StatusInternalServerError, "Something went wrong", "INTERNAL_ERROR")
 }
 
-func ip(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		hops := strings.Split(xff, ",")
-		return strings.TrimSpace(hops[len(hops)-1])
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
+// ip is the caller's address for login_attempts, OTP and refresh-token rows.
+// It used to trust the last X-Forwarded-For hop unconditionally, so with no
+// proxy in front a client wrote whatever address it liked into the audit trail.
+func ip(r *http.Request) string { return httpx.ClientIP(r) }
 
 func empty(s *string) bool { return s == nil || strings.TrimSpace(*s) == "" }
+
+// cleanAddress trims each part and drops the blank ones. An address with no
+// part left is nil, so `"address": {}` saves no empty row.
+func cleanAddress(a *service.Address) *service.Address {
+	if a == nil {
+		return nil
+	}
+	kept := false
+	for _, p := range []**string{&a.Street, &a.City, &a.State, &a.ZipCode, &a.Country} {
+		if empty(*p) {
+			*p = nil
+			continue
+		}
+		t := strings.TrimSpace(**p)
+		*p, kept = &t, true
+	}
+	if !kept {
+		return nil
+	}
+	return a
+}

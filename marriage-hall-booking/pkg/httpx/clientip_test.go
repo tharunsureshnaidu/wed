@@ -35,10 +35,22 @@ func TestClientIPHonoursHeaderFromTrustedProxy(t *testing.T) {
 	r.RemoteAddr = "10.0.1.5:9000" // the load balancer
 	r.Header.Set("X-Forwarded-For", "198.51.100.7, 10.0.1.5")
 
-	// The LAST hop is what our own proxy appended; everything left of it came
-	// from the client.
-	if got := ClientIP(r); got != "10.0.1.5" {
-		t.Fatalf("ClientIP = %q, want 10.0.1.5", got)
+	// Right-to-left walk skips trusted internal proxy 10.0.1.5 and returns the
+	// untrusted client hop 198.51.100.7 (ignoring any spoofed entry left of it).
+	if got := ClientIP(r); got != "198.51.100.7" {
+		t.Fatalf("ClientIP = %q, want 198.51.100.7", got)
+	}
+}
+
+func TestClientIPIgnoresSpoofedLeftmostXFFHop(t *testing.T) {
+	withProxies(t, "10.0.0.0/8")
+
+	r := httptest.NewRequest("GET", "/api/v1/halls", nil)
+	r.RemoteAddr = "10.0.1.5:9000"
+	r.Header.Set("X-Forwarded-For", "1.2.3.4, 198.51.100.7, 10.0.1.9")
+
+	if got := ClientIP(r); got != "198.51.100.7" {
+		t.Fatalf("ClientIP = %q, want 198.51.100.7 (not spoofed 1.2.3.4)", got)
 	}
 }
 

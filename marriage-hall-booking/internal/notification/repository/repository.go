@@ -185,7 +185,7 @@ func (r *Repo) AckByToken(ctx context.Context, token string) (bookingID, role st
 // The claim bumps attempts and pushes next_attempt_at forward inside the same
 // transaction, so a crash mid-send costs one retry interval, never a duplicate
 // storm.
-func (r *Repo) ClaimDue(ctx context.Context, limit int, backoff time.Duration) ([]Notification, error) {
+func (r *Repo) ClaimDue(ctx context.Context, limit, maxAttempts int, backoff time.Duration) ([]Notification, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -199,16 +199,17 @@ func (r *Repo) ClaimDue(ctx context.Context, limit int, backoff time.Duration) (
 		 WHERE status = 'PENDING'
 		   AND next_attempt_at IS NOT NULL
 		   AND next_attempt_at <= CURRENT_TIMESTAMP
+		   AND ($2 <= 0 OR attempts < $2)
 		   -- booking.created and booking.cancelled are separate topics, so the
 		   -- cancel can be consumed first and match no rows yet; the created
 		   -- rows then arrive PENDING. Checked here, at send time, so no
 		   -- ordering of the two can chase an owner about a dead booking.
 		   AND NOT EXISTS (SELECT 1 FROM bookings b
 		                    WHERE b.id = notifications.booking_id
-		                      AND b.status IN ('CANCELLED', 'EXPIRED'))
+		                      AND b.status IN ('CANCELLED', 'EXPIRED', 'REJECTED'))
 		 ORDER BY next_attempt_at
 		 LIMIT $1
-		   FOR UPDATE SKIP LOCKED`, limit)
+		   FOR UPDATE SKIP LOCKED`, limit, maxAttempts)
 	if err != nil {
 		return nil, err
 	}
@@ -242,33 +243,75 @@ func (r *Repo) ClaimDue(ctx context.Context, limit int, backoff time.Duration) (
 	return out, tx.Commit(ctx)
 }
 
-// MarkSent records a successful delivery. The row stays PENDING for an OWNER
-// notification - delivery is not acknowledgement, and the whole point is to
-// keep chasing until a human confirms. A CUSTOMER row is informational and
-// terminal on first success.
+// MarkSent forwards to MarkDelivered when no provider metadata is attached.
 func (r *Repo) MarkSent(ctx context.Context, id string, done bool) error {
+	return r.MarkDelivered(ctx, id, "", "", done)
+}
+
+// MarkDelivered records a real upstream provider delivery. Chased OWNER/ADMIN
+// rows remain PENDING until acknowledged or MaxAttempts is reached.
+func (r *Repo) MarkDelivered(ctx context.Context, id, provider, externalID string, done bool) error {
 	if done {
 		_, err := r.db.Exec(ctx, `
 			UPDATE notifications
-			   SET status = 'SENT', sent_at = CURRENT_TIMESTAMP,
-			       next_attempt_at = NULL, last_error = NULL,
+			   SET status = 'SENT',
+			       delivery_status = 'DELIVERED',
+			       provider = NULLIF($2, ''),
+			       external_message_id = NULLIF($3, ''),
+			       sent_at = COALESCE(sent_at, CURRENT_TIMESTAMP),
+			       last_attempted_at = CURRENT_TIMESTAMP,
+			       next_attempt_at = NULL,
+			       last_error = NULL,
 			       updated_at = CURRENT_TIMESTAMP
-			 WHERE id = $1`, id)
+			 WHERE id = $1`, id, provider, externalID)
 		return err
 	}
 	_, err := r.db.Exec(ctx, `
 		UPDATE notifications
-		   SET sent_at = COALESCE(sent_at, CURRENT_TIMESTAMP),
-		       last_error = NULL, updated_at = CURRENT_TIMESTAMP
-		 WHERE id = $1`, id)
+		   SET delivery_status = 'DELIVERED',
+		       provider = NULLIF($2, ''),
+		       external_message_id = NULLIF($3, ''),
+		       sent_at = COALESCE(sent_at, CURRENT_TIMESTAMP),
+		       last_attempted_at = CURRENT_TIMESTAMP,
+		       last_error = NULL,
+		       updated_at = CURRENT_TIMESTAMP
+		 WHERE id = $1`, id, provider, externalID)
 	return err
 }
 
-// MarkFailed records the error. After maxAttempts the row goes terminal rather
-// than retrying forever: a permanently bad number cannot be fixed by resending,
-// and an unbounded loop would hammer the vendor and the log for that booking's
-// whole lifetime.
+func (r *Repo) markNonDelivered(ctx context.Context, id, outcome, provider, reason string) error {
+	_, err := r.db.Exec(ctx, `
+		UPDATE notifications
+		   SET status = $2,
+		       delivery_status = $2,
+		       provider = NULLIF($3, ''),
+		       last_error = NULLIF($4, ''),
+		       last_attempted_at = CURRENT_TIMESTAMP,
+		       next_attempt_at = NULL,
+		       updated_at = CURRENT_TIMESTAMP
+		 WHERE id = $1`, id, outcome, provider, reason)
+	return err
+}
+
+// MarkMocked records a development mock run. Never marks status='SENT' or sent_at.
+func (r *Repo) MarkMocked(ctx context.Context, id, provider, reason string) error {
+	return r.markNonDelivered(ctx, id, "MOCKED", provider, reason)
+}
+
+// MarkSkipped records a skipped delivery (channel disabled, missing credentials,
+// user preference opt-out, or no registered push devices). Never marks SENT/DELIVERED.
+func (r *Repo) MarkSkipped(ctx context.Context, id, provider, reason string) error {
+	return r.markNonDelivered(ctx, id, "SKIPPED", provider, reason)
+}
+
+// MarkFailed forwards to MarkDeliveryFailed when no provider name is specified.
 func (r *Repo) MarkFailed(ctx context.Context, id string, attempts, maxAttempts int, cause string) error {
+	return r.MarkDeliveryFailed(ctx, id, "", attempts, maxAttempts, cause)
+}
+
+// MarkDeliveryFailed records an attempted failure and stops scheduling once
+// attempts >= maxAttempts.
+func (r *Repo) MarkDeliveryFailed(ctx context.Context, id, provider string, attempts, maxAttempts int, cause string) error {
 	status := "PENDING"
 	if attempts >= maxAttempts {
 		status = "FAILED"
@@ -276,10 +319,13 @@ func (r *Repo) MarkFailed(ctx context.Context, id string, attempts, maxAttempts 
 	_, err := r.db.Exec(ctx, `
 		UPDATE notifications
 		   SET status = $2,
+		       delivery_status = 'FAILED',
+		       provider = NULLIF($4, ''),
 		       last_error = $3,
+		       last_attempted_at = CURRENT_TIMESTAMP,
 		       next_attempt_at = CASE WHEN $2 = 'FAILED' THEN NULL ELSE next_attempt_at END,
 		       updated_at = CURRENT_TIMESTAMP
-		 WHERE id = $1`, id, status, cause)
+		 WHERE id = $1`, id, status, cause, provider)
 	return err
 }
 
@@ -316,6 +362,23 @@ func (r *Repo) Ack(ctx context.Context, bookingID string, ownerID int64) (int64,
 		   AND f.owner_id = $2
 		   AND n.recipient_role = 'OWNER'
 		   AND n.status IN ('PENDING', 'SENT')`, bookingID, ownerID)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// AckDecided stops the OWNER and ADMIN retries for a booking that has been
+// confirmed or rejected. No ownership join: the caller is the decide path,
+// which has already checked that the actor owns the venue or is an admin.
+func (r *Repo) AckDecided(ctx context.Context, bookingID string) (int64, error) {
+	tag, err := r.db.Exec(ctx, `
+		UPDATE notifications
+		   SET status = 'ACKED', acked_at = CURRENT_TIMESTAMP,
+		       next_attempt_at = NULL, updated_at = CURRENT_TIMESTAMP
+		 WHERE booking_id = $1
+		   AND recipient_role IN ('OWNER', 'ADMIN')
+		   AND status IN ('PENDING', 'SENT')`, bookingID)
 	if err != nil {
 		return 0, err
 	}
@@ -402,6 +465,36 @@ func (r *Repo) DeactivateToken(ctx context.Context, token string) error {
 	return err
 }
 
+type UserDevice struct {
+	ID         string    `json:"id"`
+	Token      string    `json:"token"`
+	Platform   string    `json:"platform"`
+	IsActive   bool      `json:"isActive"`
+	LastSeenAt time.Time `json:"lastSeenAt"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
+func (r *Repo) ListUserDevices(ctx context.Context, userID int64) ([]UserDevice, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT id::text, token, platform, is_active, last_seen_at, created_at
+		  FROM device_tokens
+		 WHERE user_id = $1
+		 ORDER BY last_seen_at DESC, created_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []UserDevice{}
+	for rows.Next() {
+		var d UserDevice
+		if err := rows.Scan(&d.ID, &d.Token, &d.Platform, &d.IsActive, &d.LastSeenAt, &d.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
 // UserContact is the minimum needed to reach one user.
 type UserContact struct {
 	Name  string
@@ -469,41 +562,30 @@ type GeoTarget struct {
 }
 
 // UsersNear returns customers eligible for a geo announcement:
-// 1. Users with valid coordinates (lat/lng) within radiusM metres of a point (distance <= radiusM).
-// 2. Users without location saved (lat IS NULL OR lng IS NULL), who are always included.
+// users with valid coordinates (lat/lng) within radiusM metres of a point (distance <= radiusM).
 //
-// For users with location, earth_box provides a bounding cube index scan (idx_user_profiles_earth)
-// and earth_distance provides the exact great-circle check. For users without location, distance is returned as -1.
-//
-// Excludes: users who opted out, deleted or suspended accounts, and the actor
-// who caused the event - nobody needs telling about their own listing.
+// Excludes: users without saved coordinates, users who opted out, deleted or
+// suspended accounts, and the actor who caused the event.
 func (r *Repo) UsersNear(ctx context.Context, lat, lng, radiusM float64, excludeUserID int64, limit int) ([]GeoTarget, error) {
 	rows, err := r.db.Query(ctx, `
 		SELECT u.id, u.full_name, u.email, u.phone_number,
-		       CASE
-		         WHEN p.lat IS NOT NULL AND p.lng IS NOT NULL THEN earth_distance(ll_to_earth(p.lat, p.lng), ll_to_earth($1, $2))
-		         ELSE -1
-		       END AS dist
+		       earth_distance(ll_to_earth(p.lat, p.lng), ll_to_earth($1, $2)) AS dist
 		  FROM user_profiles p
 		  JOIN users u ON u.id = p.id
 		  JOIN user_roles ur ON ur.user_id = u.id
 		  JOIN roles ro ON ro.id = ur.role_id
-		 WHERE p.geo_notifications_enabled
+		  LEFT JOIN notification_preferences np ON np.user_id = u.id
+		 WHERE COALESCE(np.geo_enabled, p.geo_notifications_enabled)
+		   AND COALESCE(np.push_enabled, TRUE)
 		   AND p.is_deleted = FALSE
 		   AND u.is_deleted = FALSE
 		   AND u.status = 'ACTIVE'
 		   AND ro.role_name = 'ROLE_CUSTOMER'
 		   AND u.id <> $5
-		   AND (
-		     (
-		       p.lat IS NOT NULL AND p.lng IS NOT NULL
-		       AND ll_to_earth(p.lat, p.lng) <@ earth_box(ll_to_earth($1, $2), $3)
-		       AND earth_distance(ll_to_earth(p.lat, p.lng), ll_to_earth($1, $2)) <= $3
-		     )
-		     OR
-		     (p.lat IS NULL OR p.lng IS NULL)
-		   )
-		 ORDER BY (CASE WHEN p.lat IS NOT NULL AND p.lng IS NOT NULL THEN earth_distance(ll_to_earth(p.lat, p.lng), ll_to_earth($1, $2)) ELSE 99999999 END)
+		   AND p.lat IS NOT NULL AND p.lng IS NOT NULL
+		   AND ll_to_earth(p.lat, p.lng) <@ earth_box(ll_to_earth($1, $2), $3)
+		   AND earth_distance(ll_to_earth(p.lat, p.lng), ll_to_earth($1, $2)) <= $3
+		 ORDER BY dist
 		 LIMIT $4`, lat, lng, radiusM, limit, excludeUserID)
 	if err != nil {
 		return nil, err
@@ -579,12 +661,136 @@ func (r *Repo) SaveUserLocation(ctx context.Context, userID int64, lat, lng floa
 	return err
 }
 
-// SetGeoNotifications is the per-user opt-out.
+// SetGeoNotifications is the per-user opt-out for nearby announcements.
 func (r *Repo) SetGeoNotifications(ctx context.Context, userID int64, enabled bool) error {
-	_, err := r.db.Exec(ctx,
+	if _, err := r.db.Exec(ctx,
 		`UPDATE user_profiles SET geo_notifications_enabled = $2,
-		        updated_at = CURRENT_TIMESTAMP WHERE id = $1`, userID, enabled)
+		        updated_at = CURRENT_TIMESTAMP WHERE id = $1`, userID, enabled); err != nil {
+		return err
+	}
+	_, err := r.db.Exec(ctx, `
+		INSERT INTO notification_preferences (user_id, geo_enabled)
+		VALUES ($1, $2)
+		ON CONFLICT (user_id) DO UPDATE
+		   SET geo_enabled = EXCLUDED.geo_enabled,
+		       updated_at = CURRENT_TIMESTAMP`, userID, enabled)
 	return err
+}
+
+// UserPreferences holds a user's independent notification channel opt-ins.
+type UserPreferences struct {
+	EmailEnabled    bool `json:"emailEnabled"`
+	SMSEnabled      bool `json:"smsEnabled"`
+	WhatsAppEnabled bool `json:"whatsappEnabled"`
+	PushEnabled     bool `json:"pushEnabled"`
+	GeoEnabled      bool `json:"geoEnabled"`
+}
+
+func (p UserPreferences) AllowsChannel(ch string) bool {
+	switch ch {
+	case "EMAIL":
+		return p.EmailEnabled
+	case "SMS":
+		return p.SMSEnabled
+	case "WHATSAPP":
+		return p.WhatsAppEnabled
+	case "PUSH":
+		return p.PushEnabled
+	default:
+		return true
+	}
+}
+
+func (r *Repo) GetPreferences(ctx context.Context, userID int64) (UserPreferences, error) {
+	prefs := UserPreferences{
+		EmailEnabled:    true,
+		SMSEnabled:      true,
+		WhatsAppEnabled: true,
+		PushEnabled:     true,
+		GeoEnabled:      true,
+	}
+	err := r.db.QueryRow(ctx, `
+		SELECT COALESCE(np.email_enabled, TRUE),
+		       COALESCE(np.sms_enabled, TRUE),
+		       COALESCE(np.whatsapp_enabled, TRUE),
+		       COALESCE(np.push_enabled, TRUE),
+		       COALESCE(np.geo_enabled, p.geo_notifications_enabled, TRUE)
+		  FROM users u
+		  LEFT JOIN user_profiles p ON p.id = u.id
+		  LEFT JOIN notification_preferences np ON np.user_id = u.id
+		 WHERE u.id = $1`, userID).Scan(
+		&prefs.EmailEnabled, &prefs.SMSEnabled, &prefs.WhatsAppEnabled, &prefs.PushEnabled, &prefs.GeoEnabled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return prefs, nil
+	}
+	return prefs, err
+}
+
+func (r *Repo) UpdatePreferences(ctx context.Context, userID int64, p UserPreferences) error {
+	if _, err := r.db.Exec(ctx, `
+		INSERT INTO notification_preferences
+		    (user_id, email_enabled, sms_enabled, whatsapp_enabled, push_enabled, geo_enabled)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (user_id) DO UPDATE
+		   SET email_enabled = EXCLUDED.email_enabled,
+		       sms_enabled = EXCLUDED.sms_enabled,
+		       whatsapp_enabled = EXCLUDED.whatsapp_enabled,
+		       push_enabled = EXCLUDED.push_enabled,
+		       geo_enabled = EXCLUDED.geo_enabled,
+		       updated_at = CURRENT_TIMESTAMP`,
+		userID, p.EmailEnabled, p.SMSEnabled, p.WhatsAppEnabled, p.PushEnabled, p.GeoEnabled); err != nil {
+		return err
+	}
+	_, err := r.db.Exec(ctx, `
+		UPDATE user_profiles
+		   SET geo_notifications_enabled = $2, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = $1`, userID, p.GeoEnabled)
+	return err
+}
+
+type DeliveryRecord struct {
+	ID                string     `json:"id"`
+	Channel           string     `json:"channel"`
+	Destination       string     `json:"destination"`
+	Status            string     `json:"status"`
+	DeliveryStatus    string     `json:"deliveryStatus"`
+	Provider          *string    `json:"provider,omitempty"`
+	ExternalMessageID *string    `json:"externalMessageId,omitempty"`
+	Attempts          int        `json:"attempts"`
+	LastError         *string    `json:"lastError,omitempty"`
+	LastAttemptedAt   *time.Time `json:"lastAttemptedAt,omitempty"`
+	SentAt            *time.Time `json:"sentAt,omitempty"`
+	AckedAt           *time.Time `json:"ackedAt,omitempty"`
+	CreatedAt         time.Time  `json:"createdAt"`
+}
+
+func (r *Repo) GetNotificationDeliveries(ctx context.Context, userID int64, notificationID string) ([]DeliveryRecord, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT n.id::text, n.channel, n.destination, n.status, n.delivery_status,
+		       n.provider, n.external_message_id, n.attempts, n.last_error,
+		       n.last_attempted_at, n.sent_at, n.acked_at, n.created_at
+		  FROM notifications n
+		 WHERE n.recipient_user_id = $1
+		   AND (n.event_type, COALESCE(n.subject_id, n.id::text)) IN (
+		       SELECT event_type, COALESCE(subject_id, id::text)
+		         FROM notifications
+		        WHERE id = $2 AND recipient_user_id = $1)
+		 ORDER BY n.created_at ASC`, userID, notificationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []DeliveryRecord{}
+	for rows.Next() {
+		var d DeliveryRecord
+		if err := rows.Scan(&d.ID, &d.Channel, &d.Destination, &d.Status, &d.DeliveryStatus,
+			&d.Provider, &d.ExternalMessageID, &d.Attempts, &d.LastError,
+			&d.LastAttemptedAt, &d.SentAt, &d.AckedAt, &d.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 // BackfillLocationsFromBookings gives a location to users who never set one,
@@ -653,24 +859,28 @@ const feedCols = `
 // unreadOnly is a filter rather than a separate method because the app uses the
 // same list with a toggle. before is a keyset cursor: OFFSET would drift as new
 // notifications arrive while the user is scrolling.
-func (r *Repo) Feed(ctx context.Context, userID int64, unreadOnly bool, before *time.Time, limit int) ([]FeedItem, error) {
+func (r *Repo) Feed(ctx context.Context, userID int64, unreadOnly bool, before *time.Time, beforeID *string, limit int) ([]FeedItem, error) {
 	// The collapse has to happen before the ordering: DISTINCT ON forces its
-	// own ORDER BY, so the newest-first sort is applied to the collapsed set in
-	// an outer query.
+	// own ORDER BY, so the newest-first sort and (created_at, id) keyset
+	// cursor are applied to the collapsed set in the outer query.
 	q := feedCols
 	if unreadOnly {
 		q += ` AND n.read_at IS NULL`
 	}
-	if before != nil {
-		q += ` AND n.created_at < $3`
-	}
-	q += ` ORDER BY n.event_type, COALESCE(n.subject_id, n.id::text), n.created_at`
-	q = `SELECT * FROM (` + q + `) f ORDER BY f.created_at DESC LIMIT $2`
+	q += ` ORDER BY n.event_type, COALESCE(n.subject_id, n.id::text), n.created_at, n.id`
+	q = `SELECT * FROM (` + q + `) f`
 
 	args := []any{userID, limit}
 	if before != nil {
-		args = append(args, *before)
+		if beforeID != nil && *beforeID != "" {
+			q += ` WHERE (f.created_at < $3 OR (f.created_at = $3 AND f.id < $4::uuid))`
+			args = append(args, *before, *beforeID)
+		} else {
+			q += ` WHERE f.created_at < $3`
+			args = append(args, *before)
+		}
 	}
+	q += ` ORDER BY f.created_at DESC, f.id DESC LIMIT $2`
 	rows, err := r.db.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -848,9 +1058,11 @@ func (r *Repo) EnqueueCustomers(ctx context.Context, eventType, subjectID, subje
 		  JOIN user_roles ur ON ur.user_id = u.id
 		  JOIN roles ro ON ro.id = ur.role_id
 		  LEFT JOIN user_profiles p ON p.id = u.id
+		  LEFT JOIN notification_preferences np ON np.user_id = u.id
 		 WHERE ro.role_name = 'ROLE_CUSTOMER'
 		   AND u.is_deleted = FALSE AND u.status = 'ACTIVE'
-		   AND COALESCE(p.geo_notifications_enabled, TRUE)
+		   AND COALESCE(np.geo_enabled, p.geo_notifications_enabled, TRUE)
+		   AND COALESCE(np.push_enabled, TRUE)
 		   AND COALESCE(p.is_deleted, FALSE) = FALSE
 		ON CONFLICT (event_type, subject_id, recipient_role, channel) DO NOTHING`,
 		eventType, subjectID, subject, body)

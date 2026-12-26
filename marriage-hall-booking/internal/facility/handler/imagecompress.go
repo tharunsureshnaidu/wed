@@ -2,35 +2,51 @@ package handler
 
 import (
 	"bytes"
+	"encoding/binary"
+	"fmt"
 	"image"
 	"image/jpeg"
 	_ "image/png" // registers the PNG decoder for image.Decode
 	"io"
 )
 
-// Java's S3UploadService caps the long edge at 1920 and re-encodes as JPEG at
-// 0.82. A phone photo is 3-8MB; this brings it under ~300KB with no visible
-// loss, which is 80-90% off both the upload time and the stored bytes.
 const (
-	maxImageDimension = 1920
-	jpegQuality       = 82
+	maxImageDimension       = 1920
+	maxSourceImageDimension = 10000
+	maxSourcePixels         = 40_000_000
+	jpegQuality             = 82
 )
 
-// compressImage re-encodes an uploaded image as JPEG, scaling it down if either
-// side exceeds maxImageDimension.
-//
-// Compression happens here rather than in the browser because the browser is
-// not the only caller: anything can POST to this endpoint, so a client-side
-// resize is a courtesy, never a guarantee. Doing it server-side means the cap
-// actually holds.
-//
-// Returns ok=false when the bytes are not a format we can re-encode (WebP and
-// GIF have no stdlib encoder); the caller then stores the original, which is
-// what Java does when ImageIO cannot read a file.
-func compressImage(r io.Reader) (out []byte, contentType, ext string, ok bool) {
-	src, _, err := image.Decode(r)
-	if err != nil {
-		return nil, "", "", false
+// compressImage validates dimensions before full pixel allocation (preventing
+// decompression bombs), normalizes EXIF orientation so portrait photos stay
+// upright, scales down above 1920px, and re-encodes as JPEG.
+func compressImage(rs io.ReadSeeker) (out []byte, contentType, ext string, ok bool, err error) {
+	if _, err := rs.Seek(0, io.SeekStart); err != nil {
+		return nil, "", "", false, nil
+	}
+	orientation := readJPEGOrientation(rs)
+	if _, err := rs.Seek(0, io.SeekStart); err != nil {
+		return nil, "", "", false, nil
+	}
+	cfg, format, cfgErr := image.DecodeConfig(rs)
+	if cfgErr != nil {
+		_, _ = rs.Seek(0, io.SeekStart)
+		return nil, "", "", false, nil
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 ||
+		cfg.Width > maxSourceImageDimension || cfg.Height > maxSourceImageDimension ||
+		int64(cfg.Width)*int64(cfg.Height) > maxSourcePixels {
+		return nil, "", "", false, fmt.Errorf("image dimensions %dx%d exceed safe limits", cfg.Width, cfg.Height)
+	}
+	if _, err := rs.Seek(0, io.SeekStart); err != nil {
+		return nil, "", "", false, nil
+	}
+	src, _, decErr := image.Decode(rs)
+	if decErr != nil {
+		return nil, "", "", false, nil
+	}
+	if format == "jpeg" && orientation >= 2 && orientation <= 8 {
+		src = applyOrientation(src, orientation)
 	}
 
 	b := src.Bounds()
@@ -41,9 +57,104 @@ func compressImage(r io.Reader) (out []byte, contentType, ext string, ok bool) {
 
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, flatten(src), &jpeg.Options{Quality: jpegQuality}); err != nil {
-		return nil, "", "", false
+		return nil, "", "", false, nil
 	}
-	return buf.Bytes(), "image/jpeg", ".jpg", true
+	return buf.Bytes(), "image/jpeg", ".jpg", true, nil
+}
+
+// readJPEGOrientation extracts the EXIF Orientation tag (1..8) from a JPEG's
+// APP1 header without third-party dependencies. Returns 1 when absent/unreadable.
+func readJPEGOrientation(r io.Reader) int {
+	head := make([]byte, 65536)
+	n, _ := io.ReadFull(r, head)
+	data := head[:n]
+	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+		return 1
+	}
+	pos := 2
+	for pos+4 <= len(data) {
+		if data[pos] != 0xFF {
+			return 1
+		}
+		marker := data[pos+1]
+		if marker == 0xDA || marker == 0xD9 {
+			return 1
+		}
+		if marker == 0x00 || (marker >= 0xD0 && marker <= 0xD7) {
+			pos += 2
+			continue
+		}
+		segLen := int(binary.BigEndian.Uint16(data[pos+2 : pos+4]))
+		if segLen < 2 || pos+2+segLen > len(data) {
+			return 1
+		}
+		if marker == 0xE1 && segLen >= 14 && string(data[pos+4:pos+10]) == "Exif\x00\x00" {
+			tiff := data[pos+10 : pos+2+segLen]
+			if len(tiff) < 8 {
+				return 1
+			}
+			var bo binary.ByteOrder
+			if string(tiff[0:2]) == "II" {
+				bo = binary.LittleEndian
+			} else if string(tiff[0:2]) == "MM" {
+				bo = binary.BigEndian
+			} else {
+				return 1
+			}
+			ifdOff := int(bo.Uint32(tiff[4:8]))
+			if ifdOff < 8 || ifdOff+2 > len(tiff) {
+				return 1
+			}
+			entries := int(bo.Uint16(tiff[ifdOff : ifdOff+2]))
+			for i := 0; i < entries; i++ {
+				off := ifdOff + 2 + i*12
+				if off+12 > len(tiff) {
+					break
+				}
+				if bo.Uint16(tiff[off:off+2]) == 0x0112 {
+					return int(bo.Uint16(tiff[off+8 : off+10]))
+				}
+			}
+			return 1
+		}
+		pos += 2 + segLen
+	}
+	return 1
+}
+
+func applyOrientation(src image.Image, orient int) image.Image {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	outW, outH := w, h
+	if orient >= 5 && orient <= 8 {
+		outW, outH = h, w
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, outW, outH))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			var nx, ny int
+			switch orient {
+			case 2:
+				nx, ny = w-1-x, y
+			case 3:
+				nx, ny = w-1-x, h-1-y
+			case 4:
+				nx, ny = x, h-1-y
+			case 5:
+				nx, ny = y, x
+			case 6:
+				nx, ny = h-1-y, x
+			case 7:
+				nx, ny = h-1-y, w-1-x
+			case 8:
+				nx, ny = y, w-1-x
+			default:
+				nx, ny = x, y
+			}
+			dst.Set(nx, ny, src.At(b.Min.X+x, b.Min.Y+y))
+		}
+	}
+	return dst
 }
 
 // scaleDown does a box-average resample. Nearest-neighbour is one line shorter

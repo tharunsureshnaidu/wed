@@ -16,7 +16,7 @@ var phoneRe = regexp.MustCompile(`^\+?[1-9]\d{1,14}$`)
 
 // Both mirror Java's @Pattern on UpdateVendorProfileRequest exactly, message
 // text included - the message is part of the API contract clients match on.
-var urlRe = regexp.MustCompile(`^https?://.+`)
+var urlRe = regexp.MustCompile(`(?i)^https?://.+`)
 var upiRe = regexp.MustCompile(`^[\w.\-]{2,256}@[a-zA-Z]{2,64}$`)
 
 type Errors []string
@@ -83,12 +83,15 @@ func (e *Errors) Length(field, value string, min, max int) {
 	}
 }
 
-// Password is Length(8,100) with Java's wording. Bean Validation's
-// @Size(min=8,max=100) renders "must be at least 8 characters" there, and the
-// message is part of the API contract clients match on.
+// Password requires 8..100 chars and enforces bcrypt's hard 72-byte ceiling so
+// an overlong password returns 400 VALIDATION_ERROR instead of a 500 bcrypt error.
 func (e *Errors) Password(field, value string) {
-	if n := len(value); n < 8 || n > 100 {
+	if len(value) < 8 || len(value) > 100 {
 		*e = append(*e, field+" must be at least 8 characters")
+		return
+	}
+	if len([]byte(value)) > 72 {
+		*e = append(*e, field+" must be at most 72 bytes")
 	}
 }
 
