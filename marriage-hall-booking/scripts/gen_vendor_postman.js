@@ -8,7 +8,7 @@ const WORKSPACE_ROOT = path.resolve(WED_ROOT, "..");
 const collection = {
   info: {
     name: "ApnaVenue — Vendor / Owner APIs Collection",
-    description: `# ApnaVenue / Marriage Hall Booking — Vendor & Hall Owner APIs Collection\n\nPostman collection for all **Vendor / Hall Owner** (\`ROLE_HALL_OWNER\`) APIs verified against the Go backend.\n\n### 🔐 Authentication:\n- All protected endpoints use \`{{vendorToken}}\` (Bearer JWT).\n- Run **00. Vendor Authentication -> Vendor Login** to capture \`{{vendorToken}}\` automatically.\n\n### 📦 Coverage:\n- **00. Vendor Authentication** (Register, Login, Refresh, Logout)\n- **01. Vendor Profile, KYC & Dashboard** (Dashboard, Profile, KYC, Bank Account, Properties)\n- **02. Facilities, Halls & Hotels** (Create, Read, Update, Delete, Block)\n- **03. Inventory, Addons, Policies & Events** (Hourly Packages, Room Types, Addons, Advance Rules, Policies, Cancellation Policies, Events)\n- **04. Amenities, FAQs & Media** (Amenities, FAQs, Images)\n- **05. Owner Bookings & Refunds** (List, Detail, Confirm, Reject, Status, Acknowledge, Refund)\n- **06. Owner Quotes & Negotiations** (List, Stats, Detail, Reply, Counter, Accept, Reject, Messages, Attachments)\n- **07. Vendor Coupons** (Vendor-scoped Coupon CRUD)\n- **08. Facility Payment Policy** (Get & Update Venue Payment Policy)`,
+    description: `# ApnaVenue / Marriage Hall Booking — Vendor & Hall Owner APIs Collection\n\nPostman collection for all **Vendor / Hall Owner** (\`ROLE_HALL_OWNER\`) APIs verified against the Go backend.\n\n### 🔐 Authentication:\n- All protected endpoints use \`{{vendorToken}}\` (Bearer JWT).\n- Run **00. Vendor Authentication -> Vendor Login** to capture \`{{vendorToken}}\` automatically.\n\n### 📦 Coverage:\n- **00. Vendor Authentication** (Register, Login, Refresh, Logout)\n- **01. Vendor Profile, KYC & Dashboard** (Dashboard, Profile, KYC, Bank Account, Properties)\n- **02. Facilities, Halls & Hotels** (Create, Read, Update, Delete, Block)\n- **03. Inventory, Addons, Policies & Events** (Hourly Packages, Room Types, Addons, Advance Rules, Policies, Cancellation Policies, Events)\n- **04. Amenities, FAQs & Media** (Amenities, FAQs, Images)\n- **05. Owner Bookings & Refunds** (List, Detail, Status, Acknowledge, Refund)\n- **06. Owner Quotes & Negotiations** (List, Stats, Detail, Reply, Counter, Accept, Reject, Messages, Attachments)\n- **07. Vendor Coupons** (Vendor-scoped Coupon CRUD)\n- **08. Facility Payment Policy** (Get & Update Venue Payment Policy)`,
     schema: "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   auth: {
@@ -570,24 +570,8 @@ const bookingFolder = {
       name: "Get Booking Detail",
       method: "GET",
       urlPath: "api/v1/bookings/:id",
-      pathVariables: [{ key: "id", value: "{{bookingId}}", description: "Booking UUID" }],
+      pathVariables: [{ key: "id", value: "{{bookingId}}", description: "Booking UUID or Reference ID" }],
       description: "Gets full booking details."
-    }),
-    makeReq({
-      name: "Confirm Booking",
-      method: "POST",
-      urlPath: "api/v1/bookings/:id/confirm",
-      pathVariables: [{ key: "id", value: "{{bookingId}}", description: "Booking UUID" }],
-      body: { type: "confirm", reason: "Confirmed by venue owner" },
-      description: "Confirms a pending booking."
-    }),
-    makeReq({
-      name: "Reject Booking",
-      method: "POST",
-      urlPath: "api/v1/bookings/:id/reject",
-      pathVariables: [{ key: "id", value: "{{bookingId}}", description: "Booking UUID" }],
-      body: { reason: "Slot unavailable" },
-      description: "Rejects a booking."
     }),
     makeReq({
       name: "Update Booking Status",

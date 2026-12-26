@@ -166,6 +166,9 @@ func main() {
 	}
 	tokenSvc := authservice.NewTokenService(authRepo, signer, cfg.JWTRefreshExpiry, revoker)
 	authSvc := authservice.NewAuthService(authRepo, otpSvc, tokenSvc, cfg.ResetPasswordURL)
+	rbacCache := authservice.NewCachedRBAC(authRepo, rdb, 5*time.Minute)
+	authSvc.SetRBAC(rbacCache)
+	middleware.SetPermissionChecker(rbacCache)
 	if cfg.GoogleClientID != "" {
 		authSvc.SetGoogleVerifier(authservice.NewGoogleVerifier(cfg.GoogleClientID))
 	}
@@ -435,6 +438,7 @@ func main() {
 	contactushandler.New(db, signer).Register(mux)
 
 	admins := adminhandler.New(db, signer)
+	admins.SetRBACStore(rbacCache)
 	admins.OnStatusChange = func(ctx context.Context, ev adminhandler.StatusChange) {
 		publisher.Publish(ctx, events.TopicAdminStatusChanged, ev.EntityID, events.AdminStatusChanged{
 			Entity: ev.Entity, EntityID: ev.EntityID, UserID: ev.UserID,

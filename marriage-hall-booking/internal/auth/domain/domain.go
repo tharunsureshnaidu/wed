@@ -125,3 +125,62 @@ type RefreshToken struct {
 	ExpiresAt time.Time
 	Revoked   bool
 }
+
+// VendorSummary holds the business & KYC snapshot returned when a vendor logs
+// into the admin/vendor portal.
+type VendorSummary struct {
+	ID           string `json:"id"`
+	BusinessName string `json:"businessName"`
+	Status       string `json:"status"`
+	KycStatus    string `json:"kycStatus"`
+}
+
+// Permission represents a canonical permission key stored in the permissions table.
+type Permission struct {
+	Key         string  `json:"key"`
+	Module      string  `json:"module"`
+	Description *string `json:"description,omitempty"`
+}
+
+// RolePermissionsView pairs a role name with its assigned permission keys.
+type RolePermissionsView struct {
+	Role        string   `json:"role"`
+	Permissions []string `json:"permissions"`
+}
+
+// IsAdminRole reports whether role grants access to the admin side of the portal.
+func IsAdminRole(role string) bool {
+	switch role {
+	case RoleSuperAdmin, RoleAdmin, RoleStaff:
+		return true
+	}
+	return false
+}
+
+// IsVendorRole reports whether role grants access to the vendor side of the portal.
+func IsVendorRole(role string) bool {
+	return role == RoleHallOwner
+}
+
+// ResolvePortalRoles determines which roles authorize portal login and whether
+// the caller is acting as a vendor. Admin roles take precedence over vendor if
+// both exist, and ROLE_CUSTOMER is never included in effective portal roles.
+func ResolvePortalRoles(roles []string) (effective []string, isVendor bool, allowed bool) {
+	var adminRoles []string
+	hasVendor := false
+	for _, r := range roles {
+		switch {
+		case IsAdminRole(r):
+			adminRoles = append(adminRoles, r)
+		case IsVendorRole(r):
+			hasVendor = true
+		}
+	}
+	if len(adminRoles) > 0 {
+		return adminRoles, false, true
+	}
+	if hasVendor {
+		return []string{RoleHallOwner}, true, true
+	}
+	return nil, false, false
+}
