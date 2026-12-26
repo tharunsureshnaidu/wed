@@ -29,6 +29,7 @@ import (
 type Handler struct {
 	db     *pgxpool.Pool
 	signer *jwt.Signer
+	rbac   RBACStore
 
 	// OnStatusChange is called after an admin decision lands, so the affected
 	// user can be told. One hook rather than four: KYC decisions, facility
@@ -72,6 +73,11 @@ func (h *Handler) Register(mux *http.ServeMux) {
 			middleware.RequireAuth(h.signer),
 			middleware.RequireRole(domain.RoleAdmin, domain.RoleSuperAdmin))
 	}
+	superAdmin := func(fn http.HandlerFunc) http.Handler {
+		return middleware.Chain(fn,
+			middleware.RequireAuth(h.signer),
+			middleware.RequireRole(domain.RoleSuperAdmin))
+	}
 
 	mux.Handle("GET /api/v1/admin/dashboard", admin(h.dashboard))
 	mux.Handle("GET /api/v1/admin/analytics/decisions", admin(h.decisionAnalytics))
@@ -87,6 +93,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/admin/facilities", admin(h.listFacilities))
 	mux.Handle("POST /api/v1/admin/facilities/{id}/approve", admin(h.approveFacility))
 	mux.Handle("POST /api/v1/admin/fraud-reports", admin(h.createFraudReport))
+	mux.Handle("GET /api/v1/admin/rbac/roles", superAdmin(h.listRBACRoles))
+	mux.Handle("PUT /api/v1/admin/rbac/roles/{roleName}/permissions", superAdmin(h.updateRolePermissions))
 }
 
 func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {

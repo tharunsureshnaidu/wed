@@ -52,6 +52,29 @@ func (r *Repo) FindByIdentifier(ctx context.Context, identifier string) (*domain
 	return r.withRoles(ctx, u)
 }
 
+// FindByEmail matches active non-deleted users strictly by email (case-insensitive).
+func (r *Repo) FindByEmail(ctx context.Context, email string) (*domain.User, error) {
+	u, err := scanUser(r.db.QueryRow(ctx,
+		`SELECT `+userCols+` FROM users u
+		 WHERE LOWER(u.email) = LOWER($1)
+		   AND u.is_deleted = FALSE
+		 LIMIT 1`, email))
+	if err != nil {
+		return nil, err
+	}
+	return r.withRoles(ctx, u)
+}
+
+// RecordPortalDeniedAttempt logs a denied portal login (e.g., customer trying to
+// log into the admin/vendor portal) in login_attempts without incrementing the
+// user's password lockout counter.
+func (r *Repo) RecordPortalDeniedAttempt(ctx context.Context, identifier, ip, reason string) error {
+	_, err := r.db.Exec(ctx,
+		`INSERT INTO login_attempts (identifier, ip_address, success, failure_reason)
+		 VALUES ($1, $2, FALSE, $3)`, identifier, ip, reason)
+	return err
+}
+
 func (r *Repo) FindByGoogleID(ctx context.Context, googleID string) (*domain.User, error) {
 	u, err := scanUser(r.db.QueryRow(ctx,
 		`SELECT `+userCols+` FROM users u
