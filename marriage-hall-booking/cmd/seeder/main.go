@@ -58,7 +58,7 @@ func main() {
 	fmt.Println("✓ Migrations up to date.")
 
 	// 1. Setup Roles
-	fmt.Println("\n[1/8] Verifying roles in database...")
+	fmt.Println("\n[1/9] Verifying roles in database...")
 	roleCustomer, err := ensureRoles(ctx, db)
 	if err != nil {
 		fmt.Printf("❌ Failed to verify roles: %v\n", err)
@@ -67,7 +67,7 @@ func main() {
 	fmt.Println("✓ Roles ready (ROLE_CUSTOMER, ROLE_ADMIN, ROLE_HALL_OWNER).")
 
 	// 2. Setup Venue Owner / Vendor Account
-	fmt.Println("\n[2/8] Setting up Venue Owner / Vendor account...")
+	fmt.Println("\n[2/9] Setting up Venue Owner / Vendor account...")
 	ownerID, err := ensureVendorOwner(ctx, db)
 	if err != nil {
 		fmt.Printf("❌ Failed to ensure vendor owner: %v\n", err)
@@ -76,7 +76,7 @@ func main() {
 	fmt.Printf("✓ Vendor owner ready (User ID: %d).\n", ownerID)
 
 	// 3. Setup Demo User Account (demo@gmail.com / demo@123)
-	fmt.Println("\n[3/8] Setting up Demo Customer account...")
+	fmt.Println("\n[3/9] Setting up Demo Customer account...")
 	demoUserID, err := setupDemoUser(ctx, db, roleCustomer)
 	if err != nil {
 		fmt.Printf("❌ Failed to setup demo user: %v\n", err)
@@ -92,7 +92,7 @@ func main() {
 	}
 
 	// 4. Seed Marriage Halls
-	fmt.Printf("\n[4/8] Seeding %d Marriage Halls...\n", *hallsCount)
+	fmt.Printf("\n[4/9] Seeding %d Marriage Halls...\n", *hallsCount)
 	hallIDs, err := seedMarriageHalls(ctx, db, ownerID, *hallsCount, amenityIDs)
 	if err != nil {
 		fmt.Printf("❌ Failed to seed marriage halls: %v\n", err)
@@ -101,7 +101,7 @@ func main() {
 	fmt.Printf("✓ Successfully created/updated %d marriage halls.\n", len(hallIDs))
 
 	// 5. Seed Hotels
-	fmt.Printf("\n[5/8] Seeding %d Hotels...\n", *hotelsCount)
+	fmt.Printf("\n[5/9] Seeding %d Hotels...\n", *hotelsCount)
 	hotelIDs, err := seedHotels(ctx, db, ownerID, *hotelsCount, amenityIDs)
 	if err != nil {
 		fmt.Printf("❌ Failed to seed hotels: %v\n", err)
@@ -109,24 +109,34 @@ func main() {
 	}
 	fmt.Printf("✓ Successfully created/updated %d hotels.\n", len(hotelIDs))
 
-	// 6. Seed User Data for Demo User (Bookings, Favourites, Reviews)
-	fmt.Println("\n[6/8] Seeding demo user data for NEW_APIS_POSTMAN_COLLECTION...")
+	// 6. Backfill Policies for any other existing Halls & Hotels in DB
+	fmt.Println("\n[6/9] Ensuring policies on all remaining existing halls & hotels...")
+	seededVenueIDs := append(append([]string{}, hallIDs...), hotelIDs...)
+	backfilledCount, err := backfillRemainingFacilityPolicies(ctx, db, seededVenueIDs)
+	if err != nil {
+		fmt.Printf("❌ Failed to backfill facility policies: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("✓ Policies ensured for %d additional existing venues.\n", backfilledCount)
+
+	// 7. Seed User Data for Demo User (Bookings, Favourites, Reviews)
+	fmt.Println("\n[7/9] Seeding demo user data for NEW_APIS_POSTMAN_COLLECTION...")
 	if err := seedDemoUserData(ctx, db, demoUserID, hallIDs, hotelIDs, *bookingsCount, *favsCount, *reviewsCount); err != nil {
 		fmt.Printf("❌ Failed to seed demo user data: %v\n", err)
 		os.Exit(1)
 	}
 	fmt.Printf("✓ Populated Bookings (%d), Favourites (%d), and Reviews (%d).\n", *bookingsCount, *favsCount, *reviewsCount)
 
-	// 7. Seed Help Center, Feedback & Recent Search Events
-	fmt.Println("\n[7/8] Seeding Help Center messages, App Feedback & Recent Searches...")
+	// 8. Seed Help Center, Feedback & Recent Search Events
+	fmt.Println("\n[8/9] Seeding Help Center messages, App Feedback & Recent Searches...")
 	if err := seedSupportAndSearches(ctx, db, demoUserID, hallIDs); err != nil {
 		fmt.Printf("❌ Failed to seed support & search events: %v\n", err)
 		os.Exit(1)
 	}
 	fmt.Println("✓ Help messages, App feedback, and Search events recorded.")
 
-	// 8. Seed Platform FAQs
-	fmt.Printf("\n[8/8] Seeding %d Platform FAQs...\n", *faqsCount)
+	// 9. Seed Platform FAQs
+	fmt.Printf("\n[9/9] Seeding %d Platform FAQs...\n", *faqsCount)
 	if err := seedPlatformFAQs(ctx, db, *faqsCount); err != nil {
 		fmt.Printf("❌ Failed to seed FAQs: %v\n", err)
 		os.Exit(1)
@@ -380,15 +390,9 @@ func seedMarriageHalls(ctx context.Context, db *pgxpool.Pool, ownerID int64, cou
 		}
 
 		// Facility Policies
-		_, _ = db.Exec(ctx, `DELETE FROM facility_policies WHERE facility_id = $1::uuid`, venueUUID)
-		_, _ = db.Exec(ctx, `
-			INSERT INTO facility_policies (facility_id, policy_type, description)
-			VALUES 
-				($1::uuid, 'CATERING', 'In-house and approved external catering permitted.'),
-				($1::uuid, 'DECORATION', 'Dedicated in-house decorators available with custom wedding themes.'),
-				($1::uuid, 'ALCOHOL', 'Permitted with state excise event licence.'),
-				($1::uuid, 'CANCELLATION', 'Full refund if cancelled 30 days prior to event date.')`,
-			venueUUID)
+		if err := seedFacilityPolicies(ctx, db, venueUUID, "MARRIAGE_HALL", i); err != nil {
+			return nil, fmt.Errorf("seed hall policies %s: %w", name, err)
+		}
 
 		// Hall Packages
 		_, _ = db.Exec(ctx, `DELETE FROM hall_packages WHERE facility_id = $1::uuid`, venueUUID)
@@ -558,18 +562,162 @@ func seedHotels(ctx context.Context, db *pgxpool.Pool, ownerID int64, count int,
 		}
 
 		// Hotel Policies
-		_, _ = db.Exec(ctx, `DELETE FROM facility_policies WHERE facility_id = $1::uuid`, hotelUUID)
-		_, _ = db.Exec(ctx, `
-			INSERT INTO facility_policies (facility_id, policy_type, description)
-			VALUES 
-				($1::uuid, 'CHECK_IN', 'Standard check-in is 2:00 PM. Early check-in subject to availability.'),
-				($1::uuid, 'CANCELLATION', 'Free cancellation up to 24 hours prior to arrival.')`,
-			hotelUUID)
+		if err := seedFacilityPolicies(ctx, db, hotelUUID, "HOTEL", i); err != nil {
+			return nil, fmt.Errorf("seed hotel policies %s: %w", name, err)
+		}
 
 		ids = append(ids, hotelUUID)
 	}
 
 	return ids, nil
+}
+
+type facilityPolicyItem struct {
+	PolicyType  string
+	Description string
+}
+
+// buildFacilityPolicies returns the 7 standard venue house-rule & cancellation
+// policies in display order, tailored by facility type ("HOTEL" vs "MARRIAGE_HALL").
+func buildFacilityPolicies(facilityType string, variant int) []facilityPolicyItem {
+	if strings.EqualFold(facilityType, "HOTEL") {
+		coupleRule := "Yes, unmarried couples aged 18 and above are welcome with valid government-issued photo IDs for both guests."
+		localIDRule := "Yes, guests with valid local city government photo IDs are allowed to check in."
+		drinkingRule := "Yes, alcohol is permitted inside private guest rooms and licensed in-house bar or dining areas. Outside alcohol is not allowed in public areas."
+		if variant%4 == 0 {
+			coupleRule = "Unmarried couples are permitted subject to valid original government photo IDs for both guests and hotel management discretion."
+			drinkingRule = "Alcohol consumption is restricted to private guest rooms only; public lounges and corridors are strictly alcohol-free."
+		}
+		return []facilityPolicyItem{
+			{
+				PolicyType:  "Cancellation policy",
+				Description: "Free cancellation up to 24 hours before check-in (2:00 PM). Cancellations within 24 hours or no-shows incur a 1-night retention charge.",
+			},
+			{
+				PolicyType:  "Age restriction",
+				Description: "Primary guest must be at least 18 years old to check in. Guests under 18 must be accompanied by a parent or legal guardian.",
+			},
+			{
+				PolicyType:  "ID proof",
+				Description: "All adult guests must present an original government-issued photo ID (Aadhaar Card, Passport, Driving Licence, or Voter ID) at check-in. PAN cards are not accepted.",
+			},
+			{
+				PolicyType:  "Are local IDs allowed?",
+				Description: localIDRule,
+			},
+			{
+				PolicyType:  "Are unmarried couples allowed?",
+				Description: coupleRule,
+			},
+			{
+				PolicyType:  "Is smoking allowed?",
+				Description: "Smoking is strictly prohibited inside non-smoking rooms and indoor corridors. Designated smoking rooms and outdoor smoking zones are available.",
+			},
+			{
+				PolicyType:  "Is drinking allowed?",
+				Description: drinkingRule,
+			},
+		}
+	}
+
+	// MARRIAGE_HALL (and any non-HOTEL venue fallback)
+	drinkingRule := "Alcohol is permitted only for private receptions or cocktail events with a valid state excise one-day liquor permit and prior venue management approval."
+	if variant%3 == 0 {
+		drinkingRule = "No, alcohol consumption is strictly prohibited across the marriage hall premises."
+	}
+	return []facilityPolicyItem{
+		{
+			PolicyType:  "Cancellation policy",
+			Description: "Full refund if cancelled 30 or more days before the event date; 50% refund between 15 and 29 days; non-refundable within 14 days of the event.",
+		},
+		{
+			PolicyType:  "Age restriction",
+			Description: "The primary booking holder must be at least 21 years old. Guests of all ages are welcome for weddings and family functions.",
+		},
+		{
+			PolicyType:  "ID proof",
+			Description: "A valid government-issued photo ID (Aadhaar Card, Passport, Driving Licence, or Voter ID) of the primary booking organizer is mandatory at confirmation and event check-in.",
+		},
+		{
+			PolicyType:  "Are local IDs allowed?",
+			Description: "Yes, local city government photo IDs with valid address proof are accepted for marriage hall and event bookings.",
+		},
+		{
+			PolicyType:  "Are unmarried couples allowed?",
+			Description: "Banquet hall bookings are open to all family, wedding, and social events. Overnight bridal or guest suites (if included) require valid photo IDs for all adult occupants.",
+		},
+		{
+			PolicyType:  "Is smoking allowed?",
+			Description: "No, smoking is strictly prohibited inside the main banquet hall, mandap, and dining areas. Smoking is allowed only in designated outdoor zones.",
+		},
+		{
+			PolicyType:  "Is drinking allowed?",
+			Description: drinkingRule,
+		},
+	}
+}
+
+func seedFacilityPolicies(ctx context.Context, db *pgxpool.Pool, facilityID, facilityType string, variant int) error {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `DELETE FROM facility_policies WHERE facility_id = $1::uuid`, facilityID); err != nil {
+		return err
+	}
+	policies := buildFacilityPolicies(facilityType, variant)
+	for idx, p := range policies {
+		// Stagger created_at by 1 second per item so ORDER BY created_at preserves exact display order.
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO facility_policies (facility_id, policy_type, description, created_at, updated_at)
+			VALUES ($1::uuid, $2, $3, CURRENT_TIMESTAMP + ($4 * INTERVAL '1 second'), CURRENT_TIMESTAMP)`,
+			facilityID, p.PolicyType, p.Description, idx); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func backfillRemainingFacilityPolicies(ctx context.Context, db *pgxpool.Pool, skipIDs []string) (int, error) {
+	if skipIDs == nil {
+		skipIDs = []string{}
+	}
+	rows, err := db.Query(ctx, `
+		SELECT id::text, type
+		FROM facilities
+		WHERE is_deleted = FALSE
+		  AND NOT (id::text = ANY($1::text[]))
+		ORDER BY created_at, id`, skipIDs)
+	if err != nil {
+		return 0, err
+	}
+	type target struct {
+		id           string
+		facilityType string
+	}
+	var targets []target
+	for rows.Next() {
+		var t target
+		if err := rows.Scan(&t.id, &t.facilityType); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		targets = append(targets, t)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+
+	for idx, t := range targets {
+		if err := seedFacilityPolicies(ctx, db, t.id, t.facilityType, idx+1); err != nil {
+			return idx, fmt.Errorf("backfill policies for %s (%s): %w", t.id, t.facilityType, err)
+		}
+	}
+	return len(targets), nil
 }
 
 // -----------------------------------------------------------------------------
