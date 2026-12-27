@@ -285,6 +285,10 @@ func main() {
 	uh.Register(mux)
 
 	fh := facilityhandler.New(facilities, signer, media)
+	fh.ShareBaseURL = cfg.PublicShareBaseURL
+	fh.PlayStoreURL = cfg.PlayStoreURL
+	fh.AndroidAppPackage = cfg.AndroidAppPackage
+	fh.AndroidAppSHA256 = cfg.AndroidAppSHA256
 	// With Kafka configured, media uploads are queued for the worker instead of
 	// running on the request - the S3 PUT is seconds of network the caller has
 	// no reason to wait for. Without it the handler uploads inline.
@@ -294,6 +298,7 @@ func main() {
 		}
 	}
 	fh.Register(mux)
+	fh.RegisterShare(mux)
 	fh.RegisterInventory(mux)
 	fh.RegisterMedia(mux)
 	fh.RegisterCancellation(mux)

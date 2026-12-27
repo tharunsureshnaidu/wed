@@ -101,6 +101,10 @@ type Facility struct {
 	// standing here". 35 of 52 facilities still have no coordinates.
 	DistanceKm *float64 `json:"distanceKm,omitempty"`
 
+	// ShareURL is the canonical public web/deep link for sharing this venue,
+	// populated dynamically on detail reads (never stored in the DB).
+	ShareURL *string `json:"shareUrl,omitempty"`
+
 	// Faqs are returned with the detail read only. The list screen shows a
 	// card, not an accordion, and loading them per row would be an N+1 on the
 	// most-hit endpoint.

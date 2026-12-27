@@ -92,8 +92,8 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var e validate.Errors
-	e.Required("First name", req.FirstName)
-	e.Length("First name", req.FirstName, 1, 100)
+	e.Required("Name", req.FirstName)
+	e.Length("Name", req.FirstName, 1, 100)
 	if req.LastName != nil && len(*req.LastName) > 100 {
 		e = append(e, "Last name must be at most 100 characters")
 	}

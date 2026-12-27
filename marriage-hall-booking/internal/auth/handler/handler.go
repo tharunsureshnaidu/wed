@@ -34,6 +34,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/auth/register/verify-email", h.verifyOtp)
 	mux.HandleFunc("POST /api/v1/auth/register/verify-phone", h.verifyOtp)
 	mux.HandleFunc("POST /api/v1/auth/login", h.login)
+	mux.HandleFunc("POST /api/v1/auth/google", h.googleLogin)
 	mux.HandleFunc("POST /api/v1/auth/portal/login", h.portalLogin)
 	mux.HandleFunc("POST /api/v1/auth/otp/resend", h.resendOtp)
 	mux.HandleFunc("POST /api/v1/auth/refresh", h.refresh)
@@ -53,6 +54,7 @@ type registerReq struct {
 	Email       *string `json:"email"`
 	PhoneNumber *string `json:"phoneNumber"`
 	Password    string  `json:"password"`
+	AcceptTerms *bool   `json:"acceptTerms"`
 	// address is either one line ("Bangalore, Karnataka") or an object of
 	// optional parts; UnmarshalJSON sorts it into one of these.
 	Address      string           `json:"-"`
@@ -87,8 +89,14 @@ func (r *registerReq) UnmarshalJSON(data []byte) error {
 }
 
 type loginReq struct {
-	Identifier string `json:"identifier"`
-	Password   string `json:"password"`
+	Identifier  string `json:"identifier"`
+	Password    string `json:"password"`
+	AcceptTerms *bool  `json:"acceptTerms"`
+}
+
+type googleLoginReq struct {
+	IDToken     string `json:"idToken"`
+	AcceptTerms *bool  `json:"acceptTerms"`
 }
 
 type portalLoginReq struct {
@@ -145,6 +153,9 @@ func (h *Handler) doRegister(w http.ResponseWriter, r *http.Request, vendor bool
 	if empty(req.Email) && empty(req.PhoneNumber) {
 		e = append(e, "Either email or phone number is required")
 	}
+	if req.AcceptTerms != nil && !*req.AcceptTerms {
+		e = append(e, "You must accept the Terms & Conditions and Privacy Policy")
+	}
 	addr := strings.TrimSpace(req.Address)
 	if addr != "" {
 		e.MaxLength("Address", &addr, 500)
@@ -175,6 +186,7 @@ func (h *Handler) doRegister(w http.ResponseWriter, r *http.Request, vendor bool
 		Address:      addrPtr,
 		AddressParts: req.AddressParts,
 		Password:     req.Password,
+		AcceptTerms:  req.AcceptTerms,
 	}
 	var (
 		userView *service.UserView
@@ -200,6 +212,9 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	var e validate.Errors
 	e.Required("Email or Phone number", req.Identifier)
 	e.Required("Password", req.Password)
+	if req.AcceptTerms != nil && !*req.AcceptTerms {
+		e = append(e, "You must accept the Terms & Conditions and Privacy Policy")
+	}
 	if len(e) > 0 {
 		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
 		return
@@ -209,6 +224,36 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, err)
 		return
+	}
+	if req.AcceptTerms != nil && *req.AcceptTerms {
+		h.svc.RecordTermsAcceptance(r.Context(), res.User.ID)
+	}
+	response.OK(w, "Login successful", res)
+}
+
+func (h *Handler) googleLogin(w http.ResponseWriter, r *http.Request) {
+	var req googleLoginReq
+	if !decode(w, r, &req) {
+		return
+	}
+	idToken := strings.TrimSpace(req.IDToken)
+	var e validate.Errors
+	e.Required("Google ID token", idToken)
+	if req.AcceptTerms != nil && !*req.AcceptTerms {
+		e = append(e, "You must accept the Terms & Conditions and Privacy Policy")
+	}
+	if len(e) > 0 {
+		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
+		return
+	}
+
+	res, err := h.svc.LoginWithGoogle(r.Context(), idToken, ip(r), r.UserAgent())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if req.AcceptTerms != nil && *req.AcceptTerms {
+		h.svc.RecordTermsAcceptance(r.Context(), res.User.ID)
 	}
 	response.OK(w, "Login successful", res)
 }

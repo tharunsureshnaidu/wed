@@ -47,8 +47,10 @@ func (s *service) Submit(ctx context.Context, userID int64, req dto.CreateHelpMe
 		return nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "Message is required")
 	}
 
-	if len([]rune(content)) > 2000 {
-		return nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "Message must be 2000 characters or fewer")
+	// MaxHelpMessageRunes enforces the 250-character limit server-side.
+	const maxHelpMessageRunes = 250
+	if len([]rune(content)) > maxHelpMessageRunes {
+		return nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "Message must be 250 characters or fewer")
 	}
 
 	user, err := s.repo.GetUserProfile(ctx, userID)
