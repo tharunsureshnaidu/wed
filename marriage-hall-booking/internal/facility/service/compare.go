@@ -340,6 +340,8 @@ func buildVenueCompareDetail(
 		StarRating:              f.StarRating,
 		CheckInTime:             f.CheckInTime,
 		CheckOutTime:            f.CheckOutTime,
+		CoupleFriendly:          hotelOnlyBool(f.Type, f.CoupleFriendly),
+		LocalIdAccepted:         hotelOnlyBool(f.Type, f.LocalIdAccepted),
 		CapacityPax:             f.CapacityPax,
 		AreaSqft:                f.AreaSqft,
 		BasePricePerDay:         f.BasePricePerDay,
@@ -473,6 +475,13 @@ func computeAmenityMatrix(fs []repository.Facility) []repository.CompareAmenityR
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+func hotelOnlyBool(facilityType string, v *bool) *bool {
+	if facilityType != "HOTEL" {
+		return nil
+	}
+	return v
 }
 
 func amenityKey(a repository.Amenity) string {

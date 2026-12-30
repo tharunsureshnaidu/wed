@@ -65,3 +65,45 @@ func TestSearchVenuesMinRatingValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestSearchVenuesHotelPolicyBooleanValidation(t *testing.T) {
+	h := &Handler{}
+
+	for _, tc := range []struct {
+		name  string
+		query string
+	}{
+		{"invalid coupleFriendly", "/api/v1/search/venues?coupleFriendly=maybe"},
+		{"invalid localIdAccepted", "/api/v1/search/venues?localIdAccepted=yes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.query, nil)
+			rec := httptest.NewRecorder()
+			h.searchVenues(rec, req)
+
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s: status = %d, want %d (body: %s)", tc.name, rec.Code, http.StatusBadRequest, rec.Body.String())
+			}
+		})
+	}
+
+	// Verify helper parsing for valid values
+	for _, tc := range []struct {
+		raw     string
+		want    bool
+		wantBad bool
+	}{
+		{"", false, false},
+		{"false", false, false},
+		{"0", false, false},
+		{"true", true, false},
+		{"TRUE", true, false},
+		{"1", true, false},
+		{"maybe", false, true},
+	} {
+		got, bad := parseBoolFilter(tc.raw)
+		if got != tc.want || bad != tc.wantBad {
+			t.Errorf("parseBoolFilter(%q) = (%v, %v), want (%v, %v)", tc.raw, got, bad, tc.want, tc.wantBad)
+		}
+	}
+}

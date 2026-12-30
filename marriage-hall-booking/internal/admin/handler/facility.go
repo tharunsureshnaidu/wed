@@ -75,9 +75,11 @@ type patchReq struct {
 	DiscountValidUntil *string  `json:"discountValidUntil"`
 	ClearDiscount      bool     `json:"clearDiscount"`
 
-	StarRating   *int    `json:"starRating"`
-	CheckInTime  *string `json:"checkInTime"`
-	CheckOutTime *string `json:"checkOutTime"`
+	StarRating      *int    `json:"starRating"`
+	CheckInTime     *string `json:"checkInTime"`
+	CheckOutTime    *string `json:"checkOutTime"`
+	CoupleFriendly  *bool   `json:"coupleFriendly"`
+	LocalIdAccepted *bool   `json:"localIdAccepted"`
 
 	CapacityPax      *int     `json:"capacityPax"`
 	AreaSqft         *int     `json:"areaSqft"`
@@ -276,6 +278,12 @@ func (h *Handler) patchFacility(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.CheckOutTime != nil {
 		add("check_out_time", *req.CheckOutTime)
+	}
+	if req.CoupleFriendly != nil {
+		add("couple_friendly", *req.CoupleFriendly)
+	}
+	if req.LocalIdAccepted != nil {
+		add("local_id_accepted", *req.LocalIdAccepted)
 	}
 	if req.CapacityPax != nil {
 		add("capacity_pax", *req.CapacityPax)
