@@ -74,6 +74,8 @@ type compareVenue struct {
 
 	CheckInTime      *string  `json:"checkInTime"`
 	CheckOutTime     *string  `json:"checkOutTime"`
+	CoupleFriendly   *bool    `json:"coupleFriendly"`
+	LocalIdAccepted  *bool    `json:"localIdAccepted"`
 	CapacityPax      *int     `json:"capacityPax"`
 	AreaSqft         *int     `json:"areaSqft"`
 	BasePricePerDay  *float64 `json:"basePricePerDay"`
@@ -348,7 +350,9 @@ func toCompareVenue(f repository.Facility) compareVenue {
 		AdminDiscountCouponCode: f.AdminDiscountCouponCode, AdminDiscountPrice: f.AdminDiscountPrice,
 		AdminDiscountPercentage: f.AdminDiscountPercentage,
 		CheckInTime:             f.CheckInTime, CheckOutTime: f.CheckOutTime,
-		CapacityPax: f.CapacityPax, SeatingCapacity: f.SeatingCapacity,
+		CoupleFriendly:          hotelOnlyBool(f.Type, f.CoupleFriendly),
+		LocalIdAccepted:         hotelOnlyBool(f.Type, f.LocalIdAccepted),
+		CapacityPax:             f.CapacityPax, SeatingCapacity: f.SeatingCapacity,
 		FloatingCapacity: f.FloatingCapacity, AreaSqft: f.AreaSqft,
 		BasePricePerDay: f.BasePricePerDay, MinBookingSize: f.MinBookingSize,
 		Lat: f.Lat, Lng: f.Lng,
@@ -417,6 +421,13 @@ func priceLabel(t string) string {
 // amenityKey prefers the code, which is stable, and falls back to the name for
 // rows where code is NULL. Without the fallback those amenities would all share
 // an empty key and collapse into one row.
+func hotelOnlyBool(facilityType string, v *bool) *bool {
+	if facilityType != "HOTEL" {
+		return nil
+	}
+	return v
+}
+
 func amenityKey(a repository.Amenity) string {
 	if a.Code != nil && *a.Code != "" {
 		return *a.Code

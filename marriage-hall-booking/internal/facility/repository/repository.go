@@ -77,9 +77,11 @@ type Facility struct {
 	AdminDiscountPrice      *float64 `json:"adminDiscountPrice"`
 	AdminDiscountPercentage *float64 `json:"adminDiscountPercentage"`
 
-	StarRating   *int    `json:"starRating"`
-	CheckInTime  *string `json:"checkInTime"`
-	CheckOutTime *string `json:"checkOutTime"`
+	StarRating      *int    `json:"starRating"`
+	CheckInTime     *string `json:"checkInTime"`
+	CheckOutTime    *string `json:"checkOutTime"`
+	CoupleFriendly  *bool   `json:"coupleFriendly"`
+	LocalIdAccepted *bool   `json:"localIdAccepted"`
 
 	CapacityPax      *int     `json:"capacityPax"`
 	AreaSqft         *int     `json:"areaSqft"`
@@ -272,6 +274,8 @@ type VenueResponse struct {
 	StarRating              *int                   `json:"starRating"`
 	CheckInTime             *string                `json:"checkInTime"`
 	CheckOutTime            *string                `json:"checkOutTime"`
+	CoupleFriendly          *bool                  `json:"coupleFriendly"`
+	LocalIdAccepted         *bool                  `json:"localIdAccepted"`
 	CapacityPax             *int                   `json:"capacityPax"`
 	AreaSqft                *int                   `json:"areaSqft"`
 	BasePricePerDay         *float64               `json:"basePricePerDay"`
@@ -315,6 +319,11 @@ func (f Facility) ToVenueResponse() VenueResponse {
 	if coverImage == nil && f.CoverImage != nil {
 		coverImage = f.CoverImage
 	}
+	var coupleFriendly, localIdAccepted *bool
+	if f.Type == venuetype.Hotel {
+		coupleFriendly = f.CoupleFriendly
+		localIdAccepted = f.LocalIdAccepted
+	}
 	return VenueResponse{
 		ID:                      f.ID,
 		Type:                    venuetype.API(f.Type),
@@ -343,6 +352,8 @@ func (f Facility) ToVenueResponse() VenueResponse {
 		StarRating:              f.StarRating,
 		CheckInTime:             f.CheckInTime,
 		CheckOutTime:            f.CheckOutTime,
+		CoupleFriendly:          coupleFriendly,
+		LocalIdAccepted:         localIdAccepted,
 		CapacityPax:             f.CapacityPax,
 		AreaSqft:                f.AreaSqft,
 		BasePricePerDay:         f.BasePricePerDay,
@@ -439,7 +450,8 @@ type Image struct {
 const FacilityCols = `f.id, f.owner_id, u.phone_number, f.vendor_id, f.name, f.description,
 	f.type, f.city, f.full_address, f.state, f.zipcode, f.country, f.lat, f.lng,
 	f.status, f.is_verified, f.is_featured, COALESCE(f.avg_rating,0), COALESCE(f.review_count,0),
-	f.star_rating, f.check_in_time, f.check_out_time, f.capacity_pax, f.area_sqft,
+	f.star_rating, f.check_in_time, f.check_out_time, f.couple_friendly, f.local_id_accepted,
+	f.capacity_pax, f.area_sqft,
 	f.base_price_per_day, f.seating_capacity, f.floating_capacity, f.min_booking_size,
 	CASE WHEN f.type = 'MARRIAGE_HALL' THEN f.base_price_per_day
 	     ELSE (SELECT MIN(rt.base_price_per_night) FROM room_types rt
@@ -480,6 +492,7 @@ func ScanFacility(row pgx.Row) (*Facility, error) {
 		&f.Type, &f.City, &f.FullAddress, &f.State, &f.Zipcode, &f.Country, &f.Lat, &f.Lng,
 		&f.Status, &f.IsVerified, &f.IsFeatured,
 		&f.AvgRating, &f.ReviewCount, &f.StarRating, &f.CheckInTime, &f.CheckOutTime,
+		&f.CoupleFriendly, &f.LocalIdAccepted,
 		&f.CapacityPax, &f.AreaSqft, &f.BasePricePerDay, &f.SeatingCapacity,
 		&f.FloatingCapacity, &f.MinBookingSize, &f.StartingPrice,
 		&f.DiscountPercent, &f.DiscountLabel)
@@ -732,9 +745,11 @@ type CreateInput struct {
 	Lat         *float64
 	Lng         *float64
 
-	StarRating   *int
-	CheckInTime  *string
-	CheckOutTime *string
+	StarRating      *int
+	CheckInTime     *string
+	CheckOutTime    *string
+	CoupleFriendly  *bool
+	LocalIdAccepted *bool
 
 	CapacityPax      *int
 	AreaSqft         *int
@@ -749,15 +764,22 @@ type CreateInput struct {
 }
 
 func (r *Repo) Create(ctx context.Context, in CreateInput) (*Facility, error) {
+	var coupleFriendly, localIdAccepted *bool
+	if in.Type == venuetype.Hotel {
+		coupleFriendly = in.CoupleFriendly
+		localIdAccepted = in.LocalIdAccepted
+	}
 	var id string
 	err := r.db.QueryRow(ctx,
 		`INSERT INTO facilities (owner_id, name, description, type, city, full_address, state,
-		    zipcode, country, lat, lng, star_rating, check_in_time, check_out_time, capacity_pax,
+		    zipcode, country, lat, lng, star_rating, check_in_time, check_out_time,
+		    couple_friendly, local_id_accepted, capacity_pax,
 		    area_sqft, base_price_per_day, seating_capacity, floating_capacity, min_booking_size)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
 		 RETURNING id`,
 		in.OwnerID, in.Name, in.Description, in.Type, in.City, in.FullAddress, in.State,
 		in.Zipcode, in.Country, in.Lat, in.Lng, in.StarRating, in.CheckInTime, in.CheckOutTime,
+		coupleFriendly, localIdAccepted,
 		in.CapacityPax, in.AreaSqft, in.BasePricePerDay, in.SeatingCapacity,
 		in.FloatingCapacity, in.MinBookingSize).Scan(&id)
 	if err != nil {
@@ -890,6 +912,8 @@ func (r *Repo) Update(ctx context.Context, id string, in CreateInput) error {
 		    star_rating = COALESCE($12, star_rating),
 		    check_in_time = COALESCE($13, check_in_time),
 		    check_out_time = COALESCE($14, check_out_time),
+		    couple_friendly = CASE WHEN COALESCE(NULLIF($4, ''), type) = 'HOTEL' THEN COALESCE($21, couple_friendly) ELSE NULL END,
+		    local_id_accepted = CASE WHEN COALESCE(NULLIF($4, ''), type) = 'HOTEL' THEN COALESCE($22, local_id_accepted) ELSE NULL END,
 		    capacity_pax = COALESCE($15, capacity_pax),
 		    area_sqft = COALESCE($16, area_sqft),
 		    base_price_per_day = COALESCE($17, base_price_per_day),
@@ -901,7 +925,8 @@ func (r *Repo) Update(ctx context.Context, id string, in CreateInput) error {
 		id, in.Name, in.Description, in.Type, in.City, in.FullAddress, in.State, in.Zipcode, in.Country,
 		in.Lat, in.Lng,
 		in.StarRating, in.CheckInTime, in.CheckOutTime, in.CapacityPax, in.AreaSqft,
-		in.BasePricePerDay, in.SeatingCapacity, in.FloatingCapacity, in.MinBookingSize)
+		in.BasePricePerDay, in.SeatingCapacity, in.FloatingCapacity, in.MinBookingSize,
+		in.CoupleFriendly, in.LocalIdAccepted)
 	if err != nil {
 		return err
 	}
@@ -1720,6 +1745,8 @@ type VenueCompareDetail struct {
 	StarRating              *int                   `json:"starRating"`
 	CheckInTime             *string                `json:"checkInTime"`
 	CheckOutTime            *string                `json:"checkOutTime"`
+	CoupleFriendly          *bool                  `json:"coupleFriendly"`
+	LocalIdAccepted         *bool                  `json:"localIdAccepted"`
 	CapacityPax             *int                   `json:"capacityPax"`
 	AreaSqft                *int                   `json:"areaSqft"`
 	BasePricePerDay         *float64               `json:"basePricePerDay"`

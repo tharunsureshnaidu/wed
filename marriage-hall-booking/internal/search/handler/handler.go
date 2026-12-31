@@ -149,8 +149,10 @@ type venue struct {
 	ReviewCount int                  `json:"reviewCount"`
 	BasePrice   *float64             `json:"basePricePerDay"`
 	CapacityPax *int                 `json:"capacityPax"`
-	IsFeatured  bool                 `json:"isFeatured"`
-	CoverImage  *string              `json:"coverImage"`
+	IsFeatured      bool                 `json:"isFeatured"`
+	CoupleFriendly  *bool                `json:"coupleFriendly"`
+	LocalIdAccepted *bool                `json:"localIdAccepted"`
+	CoverImage      *string              `json:"coverImage"`
 	Images      []facilityrepo.Image `json:"images"`
 	// DistanceKm is from the caller's ?lat=&lng=; absent without a location,
 	// and for a venue with no coordinates - unknown, never 0.
@@ -213,13 +215,21 @@ func (h *Handler) searchVenues(w http.ResponseWriter, r *http.Request) {
 	minBudget := num("minBudget", false)
 	maxBudget := num("maxBudget", false)
 	minRating := num("minRating", false)
+	coupleFriendly, cfBad := parseBoolFilter(q.Get("coupleFriendly"))
+	if cfBad {
+		bad = append(bad, "coupleFriendly")
+	}
+	localIdAccepted, liBad := parseBoolFilter(q.Get("localIdAccepted"))
+	if liBad {
+		bad = append(bad, "localIdAccepted")
+	}
 	if len(bad) == 0 && minRating > 5 {
 		response.Error(w, http.StatusBadRequest, "minRating cannot exceed 5", "VALIDATION_ERROR")
 		return
 	}
 	if len(bad) > 0 {
 		response.Error(w, http.StatusBadRequest,
-			strings.Join(bad, ", ")+" must be a non-negative number", "VALIDATION_ERROR")
+			strings.Join(bad, ", ")+" contains an invalid value", "VALIDATION_ERROR")
 		return
 	}
 
@@ -334,7 +344,9 @@ func (h *Handler) searchVenues(w http.ResponseWriter, r *http.Request) {
 		        SELECT 1 FROM facility_events fe WHERE fe.facility_id = f.id))
 		  AND ` + radiusSQL + `
 		  AND ` + availableSQL + `
-		  AND ($17::float8 = 0 OR COALESCE(f.avg_rating, 0) >= $17)`
+		  AND ($17::float8 = 0 OR COALESCE(f.avg_rating, 0) >= $17)
+		  AND ($18::boolean = FALSE OR (f.type = 'HOTEL' AND COALESCE(f.couple_friendly, FALSE) = TRUE))
+		  AND ($19::boolean = FALSE OR (f.type = 'HOTEL' AND COALESCE(f.local_id_accepted, FALSE) = TRUE))`
 	}
 
 	// eventType filters to venues that host it. A venue which has declared
@@ -345,15 +357,22 @@ func (h *Handler) searchVenues(w http.ResponseWriter, r *http.Request) {
 	if vType == "" {
 		vType = q.Get("venueType")
 	}
+	storedType := venuetype.Stored(vType)
+	// Strictly hotel-only filters: ignore if caller asks for MARRIAGE_HALL.
+	if storedType != "" && storedType != venuetype.Hotel {
+		coupleFriendly = false
+		localIdAccepted = false
+	}
 	evType := q.Get("eventType")
 	if evType == "" {
 		evType = q.Get("event_type")
 	}
 	args := []any{
-		text, venuesearch.City(q.Get("city")), venuetype.Stored(vType),
+		text, venuesearch.City(q.Get("city")), storedType,
 		minCap, maxCap, minBudget, maxBudget, amenities,
 		strings.ToUpper(strings.TrimSpace(evType)),
 		lat, lng, radius, st.Start, st.End, st.Slot, rooms, minRating,
+		coupleFriendly, localIdAccepted,
 	}
 	pageArgs := append(append([]any{}, args...), size, httpx.Offset(page, size))
 
@@ -402,6 +421,20 @@ func (h *Handler) searchVenues(w http.ResponseWriter, r *http.Request) {
 const effectivePriceSQL = `COALESCE(f.base_price_per_day, (SELECT MIN(rt.base_price_per_night) FROM room_types rt WHERE rt.facility_id = f.id AND rt.is_deleted IS NOT TRUE))`
 
 var ist = time.FixedZone("IST", 5*3600+1800)
+
+// parseBoolFilter parses an optional boolean query parameter (?coupleFriendly=true).
+// Returns (false, false) when absent or explicitly false, (true, false) when true,
+// and (false, true) when malformed.
+func parseBoolFilter(raw string) (value bool, invalid bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "false", "0":
+		return false, false
+	case "true", "1":
+		return true, false
+	default:
+		return false, true
+	}
+}
 
 func parseAmenitiesParam(vals []string) []string {
 	out := []string{}
@@ -478,7 +511,7 @@ func (h *Handler) didYouMean(ctx context.Context, text string, where func(string
 }
 
 // searchPage runs one search: the total, then the page. args ends with LIMIT
-// and OFFSET as $18/$19; the count ignores them.
+// and OFFSET as $20/$21; the count ignores them.
 //
 // Two queries rather than count(*) OVER(): the window would evaluate every
 // match, where the page query alone can walk the price or rating index and
@@ -493,8 +526,9 @@ func (h *Handler) searchPage(ctx context.Context, where, order string, args []an
 	rows, err := h.db.Query(ctx,
 		`SELECT f.id, f.name, f.type, f.city, f.description, COALESCE(f.avg_rating,0),
 		        COALESCE(f.review_count,0), `+effectivePriceSQL+`, f.capacity_pax,
-		        COALESCE(f.is_featured,FALSE), f.lat::float8, f.lng::float8
-		 FROM facilities f`+popularJoin+where+` ORDER BY `+order+` LIMIT $18 OFFSET $19`, args...)
+		        COALESCE(f.is_featured,FALSE), f.couple_friendly, f.local_id_accepted,
+		        f.lat::float8, f.lng::float8
+		 FROM facilities f`+popularJoin+where+` ORDER BY `+order+` LIMIT $20 OFFSET $21`, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -504,8 +538,13 @@ func (h *Handler) searchPage(ctx context.Context, where, order string, args []an
 	for rows.Next() {
 		var v venue
 		if err := rows.Scan(&v.ID, &v.Name, &v.Type, &v.City, &v.Description, &v.AvgRating,
-			&v.ReviewCount, &v.BasePrice, &v.CapacityPax, &v.IsFeatured, &v.lat, &v.lng); err != nil {
+			&v.ReviewCount, &v.BasePrice, &v.CapacityPax, &v.IsFeatured,
+			&v.CoupleFriendly, &v.LocalIdAccepted, &v.lat, &v.lng); err != nil {
 			return nil, 0, err
+		}
+		if v.Type != venuetype.Hotel {
+			v.CoupleFriendly = nil
+			v.LocalIdAccepted = nil
 		}
 		v.Type = venuetype.API(v.Type)
 		out = append(out, v)
@@ -564,7 +603,7 @@ func (h *Handler) similar(w http.ResponseWriter, r *http.Request) {
 		`WITH src AS (SELECT type, city, capacity_pax FROM facilities WHERE id = $1 AND is_deleted IS NOT TRUE)
 		 SELECT f.id, f.name, f.type, f.city, f.description, COALESCE(f.avg_rating,0),
 		        COALESCE(f.review_count,0), `+effectivePriceSQL+`, f.capacity_pax,
-		        COALESCE(f.is_featured,FALSE)
+		        COALESCE(f.is_featured,FALSE), f.couple_friendly, f.local_id_accepted
 		 FROM facilities f, src
 		 WHERE f.id <> $1 AND `+venuetype.LiveSQL("f")+`
 		   AND f.type = src.type
@@ -581,9 +620,14 @@ func (h *Handler) similar(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var v venue
 		if err := rows.Scan(&v.ID, &v.Name, &v.Type, &v.City, &v.Description, &v.AvgRating,
-			&v.ReviewCount, &v.BasePrice, &v.CapacityPax, &v.IsFeatured); err != nil {
+			&v.ReviewCount, &v.BasePrice, &v.CapacityPax, &v.IsFeatured,
+			&v.CoupleFriendly, &v.LocalIdAccepted); err != nil {
 			httpx.Fail(w, err)
 			return
+		}
+		if v.Type != venuetype.Hotel {
+			v.CoupleFriendly = nil
+			v.LocalIdAccepted = nil
 		}
 		v.Type = venuetype.API(v.Type)
 		out = append(out, v)

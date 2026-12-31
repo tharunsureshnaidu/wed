@@ -161,9 +161,11 @@ type facilityReq struct {
 	Lat         *float64 `json:"lat"`
 	Lng         *float64 `json:"lng"`
 
-	StarRating   *int    `json:"starRating"`
-	CheckInTime  *string `json:"checkInTime"`
-	CheckOutTime *string `json:"checkOutTime"`
+	StarRating      *int    `json:"starRating"`
+	CheckInTime     *string `json:"checkInTime"`
+	CheckOutTime    *string `json:"checkOutTime"`
+	CoupleFriendly  *bool   `json:"coupleFriendly"`
+	LocalIdAccepted *bool   `json:"localIdAccepted"`
 
 	// Amenity codes (PARKING, AIR_CONDITIONING...) or ids, as Java's
 	// CreateFacilityRequest takes them. Sent as a JSON array, or repeated once
@@ -375,7 +377,8 @@ func (req facilityReq) toInput(ownerID int64) repository.CreateInput {
 		City: req.City, FullAddress: req.FullAddress, State: req.State, Zipcode: req.Zipcode,
 		Country: req.Country, Lat: req.Lat, Lng: req.Lng,
 		StarRating: req.StarRating, CheckInTime: req.CheckInTime,
-		CheckOutTime: req.CheckOutTime, CapacityPax: req.CapacityPax, AreaSqft: req.AreaSqft,
+		CheckOutTime: req.CheckOutTime, CoupleFriendly: req.CoupleFriendly,
+		LocalIdAccepted: req.LocalIdAccepted, CapacityPax: req.CapacityPax, AreaSqft: req.AreaSqft,
 		BasePricePerDay: req.BasePricePerDay, SeatingCapacity: req.SeatingCapacity,
 		FloatingCapacity: req.FloatingCapacity, MinBookingSize: req.MinBookingSize,
 		HourlyBookingSet:     req.hourlyBookingProvided(),
