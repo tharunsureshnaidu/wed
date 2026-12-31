@@ -71,6 +71,19 @@ func (h *Handler) getFacilityPolicy(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, http.StatusBadRequest, "Invalid facility id", "VALIDATION_ERROR")
 		return
 	}
+	if h.svc != nil && h.svc.Pool() != nil {
+		var exists bool
+		if err := h.svc.Pool().QueryRow(r.Context(),
+			`SELECT EXISTS(SELECT 1 FROM facilities WHERE id = $1 AND is_deleted = FALSE)`,
+			facilityID).Scan(&exists); err != nil {
+			httpx.Fail(w, err)
+			return
+		}
+		if !exists {
+			response.Error(w, http.StatusNotFound, "Facility not found", "FACILITY_NOT_FOUND")
+			return
+		}
+	}
 	policy, err := h.svc.LoadPolicyForFacility(r.Context(), facilityID)
 	if err != nil {
 		httpx.Fail(w, err)

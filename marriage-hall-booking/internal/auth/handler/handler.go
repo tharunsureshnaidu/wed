@@ -31,7 +31,6 @@ func New(svc *service.AuthService, signer *jwt.Signer) *Handler {
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/auth/register", h.register)
 	mux.HandleFunc("POST /api/v1/auth/register/vendor", h.registerVendor)
-	mux.HandleFunc("POST /api/v1/auth/register/verify-email", h.verifyOtp)
 	mux.HandleFunc("POST /api/v1/auth/register/verify-phone", h.verifyOtp)
 	mux.HandleFunc("POST /api/v1/auth/login", h.login)
 	mux.HandleFunc("POST /api/v1/auth/google", h.googleLogin)
@@ -152,6 +151,8 @@ func (h *Handler) doRegister(w http.ResponseWriter, r *http.Request, vendor bool
 	}
 	if empty(req.Email) && empty(req.PhoneNumber) {
 		e = append(e, "Either email or phone number is required")
+	} else if vendor && empty(req.PhoneNumber) {
+		e = append(e, "Phone number is required for vendor registration")
 	}
 	if req.AcceptTerms != nil && !*req.AcceptTerms {
 		e = append(e, "You must accept the Terms & Conditions and Privacy Policy")
@@ -313,8 +314,12 @@ func (h *Handler) verifyOtp(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
+	req.Target = strings.TrimSpace(req.Target)
 	var e validate.Errors
-	e.Required("Target (Email or Phone)", req.Target)
+	e.Required("Phone number", req.Target)
+	if req.Target != "" && strings.Contains(req.Target, "@") {
+		e = append(e, "Phone number is required (email verification endpoint is disabled)")
+	}
 	e.Required("OTP", req.OtpCode)
 	if len(e) > 0 {
 		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
@@ -326,11 +331,7 @@ func (h *Handler) verifyOtp(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	msg := "Phone number verified successfully"
-	if strings.Contains(req.Target, "@") {
-		msg = "Email verified successfully"
-	}
-	response.OK(w, msg, res)
+	response.OK(w, "Phone number verified successfully", res)
 }
 
 func (h *Handler) resendOtp(w http.ResponseWriter, r *http.Request) {

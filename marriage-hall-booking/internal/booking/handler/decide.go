@@ -80,6 +80,12 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request, confirm bool, r
 // arrived as a notification and could then be found nowhere in the API.
 func (h *Handler) ownerBookings(w http.ResponseWriter, r *http.Request) {
 	ownerID, _ := middleware.UserID(r.Context())
+	status := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
+	if status != "" && !validBookingStatus(status) {
+		response.Error(w, http.StatusBadRequest,
+			"status must be one of: "+strings.Join(bookingStatuses, ", "), "VALIDATION_ERROR")
+		return
+	}
 	ref := strings.TrimSpace(r.URL.Query().Get("referenceId"))
 	if ref == "" {
 		ref = strings.TrimSpace(r.URL.Query().Get("bookingReference"))
@@ -94,17 +100,15 @@ func (h *Handler) ownerBookings(w http.ResponseWriter, r *http.Request) {
 			httpx.Fail(w, err)
 			return
 		}
+		if status != "" && b.Status != status {
+			response.OK(w, "Bookings retrieved successfully", httpx.NewPaged([]repository.Booking{}, 0, 1, 0))
+			return
+		}
 		response.OK(w, "Bookings retrieved successfully", httpx.NewPaged([]repository.Booking{*b}, 0, 1, 1))
 		return
 	}
 
 	page, size := httpx.Page(r)
-	status := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("status")))
-	if status != "" && !validBookingStatus(status) {
-		response.Error(w, http.StatusBadRequest,
-			"status must be one of: "+strings.Join(bookingStatuses, ", "), "VALIDATION_ERROR")
-		return
-	}
 	items, total, err := h.svc.OwnerBookings(r.Context(), ownerID, status, page, size)
 	if err != nil {
 		httpx.Fail(w, err)

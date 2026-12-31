@@ -1,28 +1,13 @@
 package handler
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
-)
 
-func TestOnlyTheOtherPartyAccepts(t *testing.T) {
-	cases := []struct {
-		status                       string
-		customer, owner, admin, want bool
-	}{
-		{"REPLIED", true, false, false, true},    // owner's price, customer takes it
-		{"REPLIED", false, true, false, false},   // owner cannot accept their own reply
-		{"COUNTERED", true, false, false, false}, // customer cannot accept their own counter
-		{"COUNTERED", false, true, false, true},
-		{"COUNTERED", false, false, true, true},
-		{"REQUESTED", true, true, true, false}, // nothing priced yet
-	}
-	for _, c := range cases {
-		if got := canAccept(c.status, c.customer, c.owner, c.admin); got != c.want {
-			t.Errorf("canAccept(%s, cust=%v owner=%v admin=%v) = %v", c.status, c.customer, c.owner, c.admin, got)
-		}
-	}
-}
+	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/jwt"
+)
 
 func TestExpiredIsInclusiveInIST(t *testing.T) {
 	d := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC) // as pgx scans a DATE
@@ -36,5 +21,59 @@ func TestExpiredIsInclusiveInIST(t *testing.T) {
 	}
 	if expired(nil, time.Now()) {
 		t.Fatal("no valid_until means no expiry")
+	}
+}
+
+func TestQuoteRoutes(t *testing.T) {
+	signer, err := jwt.NewSigner("K3p9vL7xT2sQf6bR8mZ0nY5cJ1hW4eD2xPqRsNmLkJhGfEdCbA9Z8Y7W6V5U4T3", 15*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	New(nil, signer, nil).Register(mux)
+
+	const id = "11111111-1111-1111-1111-111111111111"
+
+	removed := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/quotes/owner"},
+		{http.MethodGet, "/api/v1/quotes/owner/stats"},
+		{http.MethodGet, "/api/v1/quotes/" + id},
+		{http.MethodPost, "/api/v1/quotes/" + id + "/reply"},
+		{http.MethodPost, "/api/v1/quotes/" + id + "/accept"},
+		{http.MethodPost, "/api/v1/quotes/" + id + "/reject"},
+		{http.MethodGet, "/api/v1/quotes/" + id + "/messages"},
+		{http.MethodPost, "/api/v1/quotes/" + id + "/messages"},
+		{http.MethodGet, "/api/v1/quotes/" + id + "/attachments"},
+		{http.MethodPost, "/api/v1/quotes/" + id + "/attachments"},
+	}
+	for _, tc := range removed {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusOK {
+			t.Fatalf("%s %s should be removed, got status %d", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	kept := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/quotes/request"},
+		{http.MethodGet, "/api/v1/quotes/my-requests"},
+		{http.MethodPost, "/api/v1/quotes/" + id + "/counter"},
+		{http.MethodPost, "/api/v1/quotes/" + id + "/cancel"},
+		{http.MethodPost, "/api/v1/quotes/" + id + "/convert-to-booking"},
+	}
+	for _, tc := range kept {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s %s should remain registered behind auth (want 401 without token), got %d", tc.method, tc.path, rec.Code)
+		}
 	}
 }
