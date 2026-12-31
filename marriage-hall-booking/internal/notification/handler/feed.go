@@ -40,20 +40,21 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		limit = maxFeedLimit
 	}
 
-	// Keyset cursor, not an offset: notifications arrive while the user is
-	// scrolling, and an OFFSET page would shift under them and repeat rows.
+	// (created_at, id) keyset cursor prevents skipping notifications that share
+	// the exact same timestamp across page boundaries.
 	var before *time.Time
+	var beforeID *string
 	if v := q.Get("before"); v != "" {
-		t, err := time.Parse(time.RFC3339, repairCursor(v))
-		if err != nil {
-			response.Error(w, http.StatusBadRequest,
-				"before must be an RFC3339 timestamp", "VALIDATION_ERROR")
+		t, bid, errMsg := parseBeforeCursor(v)
+		if errMsg != "" {
+			response.Error(w, http.StatusBadRequest, errMsg, "VALIDATION_ERROR")
 			return
 		}
-		before = &t
+		before = t
+		beforeID = bid
 	}
 
-	items, err := h.svc.Feed(r.Context(), userID, q.Get("unreadOnly") == "true", before, limit)
+	items, err := h.svc.Feed(r.Context(), userID, q.Get("unreadOnly") == "true", before, beforeID, limit)
 	if err != nil {
 		logger.Error("notify: feed", logger.Err(err))
 		response.Error(w, http.StatusInternalServerError, "Could not load notifications", "INTERNAL_ERROR")
@@ -68,9 +69,11 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 
 	// nextBefore is returned only on a full page. Sending it on a short page
 	// would make the client fetch once more to discover the end.
-	var nextBefore *time.Time
+	var nextBefore *string
 	if len(items) == limit {
-		nextBefore = &items[len(items)-1].CreatedAt
+		last := items[len(items)-1]
+		c := last.CreatedAt.UTC().Format(time.RFC3339Nano) + "|" + last.ID
+		nextBefore = &c
 	}
 
 	// "content" matches every other list in this service, so one client helper
@@ -167,6 +170,24 @@ func (h *Handler) markAllRead(w http.ResponseWriter, r *http.Request) {
 //
 // Anything else is left alone and fails the parse, which is what a genuinely
 // bad cursor should do.
+func parseBeforeCursor(v string) (*time.Time, *string, string) {
+	tsPart := v
+	var idPart *string
+	if idx := strings.IndexByte(v, '|'); idx >= 0 {
+		tsPart = v[:idx]
+		rawID := strings.TrimSpace(v[idx+1:])
+		if !httpx.ValidUUID(rawID) {
+			return nil, nil, "before cursor id must be a valid UUID"
+		}
+		idPart = &rawID
+	}
+	t, err := time.Parse(time.RFC3339, repairCursor(tsPart))
+	if err != nil {
+		return nil, nil, "before must be an RFC3339 timestamp"
+	}
+	return &t, idPart, ""
+}
+
 func repairCursor(v string) string {
 	i := strings.LastIndex(v, " ")
 	if i <= 0 || i == len(v)-1 || !strings.Contains(v[i+1:], ":") {

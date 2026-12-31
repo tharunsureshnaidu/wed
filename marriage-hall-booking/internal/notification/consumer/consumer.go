@@ -102,6 +102,12 @@ func (c *Consumer) Handle(ctx context.Context, e events.Envelope) error {
 			return err
 		}
 		logger.Warn("notify: payment failed", "bookingId", p.BookingID, "reason", p.Reason)
+		if err := c.n.NotifyPaymentFailed(ctx, p.BookingID, p.PaymentID, p.Reason); errors.Is(err, repository.ErrNotFound) {
+			logger.Warn("notify: payment failed for unknown booking, skipping", "bookingId", p.BookingID)
+			return nil
+		} else if err != nil {
+			return err
+		}
 		return nil
 
 	case events.TopicAdminStatusChanged:

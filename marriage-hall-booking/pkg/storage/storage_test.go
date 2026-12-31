@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,5 +95,39 @@ func TestLimitsPerKind(t *testing.T) {
 	}
 	if Limit(Video) != MaxVideoBytes || Limit(Document) != MaxDocumentBytes {
 		t.Error("per-kind limits do not match Java's")
+	}
+}
+
+func TestFileServerRefusesDirectories(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "spool"), 0o755)
+	os.WriteFile(filepath.Join(dir, "spool", "a.jpg"), []byte("x"), 0o644)
+	h := FileServer(dir)
+	for path, want := range map[string]int{"/": 404, "/spool/": 404, "/spool": 404, "/spool/a.jpg": 200} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if rec.Code != want {
+			t.Errorf("GET %s = %d, want %d", path, rec.Code, want)
+		}
+	}
+}
+
+func TestS3URLForAndKeyExtraction(t *testing.T) {
+	regional := &S3{bucket: "venue-booking-public-1", region: "ap-south-2"}
+	got := regional.urlFor("venues/v1/gallery/img.jpg")
+	want := "https://venue-booking-public-1.s3.ap-south-2.amazonaws.com/venues/v1/gallery/img.jpg"
+	if got != want {
+		t.Fatalf("regional urlFor = %q, want %q", got, want)
+	}
+	if k := regional.keyFromURL(got); k != "venues/v1/gallery/img.jpg" {
+		t.Fatalf("keyFromURL(regional) = %q", k)
+	}
+	if k := regional.keyFromURL("https://venue-booking-public-1.s3.amazonaws.com/venues/v1/gallery/img.jpg"); k != "venues/v1/gallery/img.jpg" {
+		t.Fatalf("keyFromURL(legacy) = %q", k)
+	}
+
+	cdn := &S3{bucket: "venue-booking-public-1", region: "ap-south-2", cdn: "https://cdn.apnavenues.com"}
+	if got := cdn.urlFor("a.jpg"); got != "https://cdn.apnavenues.com/a.jpg" {
+		t.Fatalf("cdn urlFor = %q", got)
 	}
 }

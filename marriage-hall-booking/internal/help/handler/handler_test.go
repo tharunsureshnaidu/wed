@@ -177,7 +177,7 @@ func TestUserSubmit_EmptyMessage_Returns400(t *testing.T) {
 	svc := &mockService{
 		submitFunc: func(_ context.Context, _ int64, req dto.CreateHelpMessageRequest) (*dto.HelpMessageResponse, error) {
 			if strings.TrimSpace(req.Message) == "" {
-				return nil, apperr.New(http.StatusBadRequest, "Message is required", "VALIDATION_ERROR")
+				return nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "Message is required")
 			}
 			return &dto.HelpMessageResponse{ID: "1"}, nil
 		},
@@ -397,5 +397,46 @@ func TestSuperAdmin_DeleteMessage(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &env)
 	if !env.Success {
 		t.Error("expected success=true")
+	}
+}
+
+func TestSupportQueriesAliasAndISTDate(t *testing.T) {
+	var capturedFilter dto.HelpMessageFilter
+	svc := &mockService{
+		listFunc: func(_ context.Context, filter dto.HelpMessageFilter) (*httpx.Paged, error) {
+			capturedFilter = filter
+			p := httpx.NewPaged([]dto.HelpMessageResponse{}, 0, 20, 0)
+			return &p, nil
+		},
+	}
+	mux, signer := setupTestServer(t, svc)
+
+	custTok, _ := signer.Generate("c@example.com", "5", domain.RoleCustomer)
+	req := httptest.NewRequest("POST", "/api/v1/support/queries", bytes.NewBufferString(`{"message":"Need invoice"}`))
+	req.Header.Set("Authorization", "Bearer "+custTok)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on POST /api/v1/support/queries, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	reqGet := httptest.NewRequest("GET", "/api/v1/support/queries", nil)
+	reqGet.Header.Set("Authorization", "Bearer "+custTok)
+	recGet := httptest.NewRecorder()
+	mux.ServeHTTP(recGet, reqGet)
+	if recGet.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET /api/v1/support/queries, got %d", recGet.Code)
+	}
+
+	superTok, _ := signer.Generate("super@example.com", "1", domain.RoleSuperAdmin)
+	reqDate := httptest.NewRequest("GET", "/api/v1/super-admin/help/messages?from_date=2026-12-15", nil)
+	reqDate.Header.Set("Authorization", "Bearer "+superTok)
+	recDate := httptest.NewRecorder()
+	mux.ServeHTTP(recDate, reqDate)
+	if recDate.Code != http.StatusOK {
+		t.Fatalf("expected 200 on date list, got %d", recDate.Code)
+	}
+	if capturedFilter.FromDate == nil || capturedFilter.FromDate.UTC().Hour() != 18 || capturedFilter.FromDate.UTC().Minute() != 30 {
+		t.Fatalf("expected 2026-12-15 IST midnight (18:30 UTC prev day), got %v", capturedFilter.FromDate)
 	}
 }

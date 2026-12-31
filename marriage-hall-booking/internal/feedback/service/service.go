@@ -16,6 +16,7 @@ import (
 
 // Service defines the business logic operations for app feedback.
 type Service interface {
+	ValidateSubmit(ctx context.Context, userID int64, req dto.CreateFeedbackRequest) error
 	Submit(ctx context.Context, userID int64, req dto.CreateFeedbackRequest, attachmentURL *string) (*dto.FeedbackResponse, error)
 	GetByID(ctx context.Context, id string) (*dto.FeedbackResponse, error)
 	ListAll(ctx context.Context, filter dto.FeedbackFilter) (*httpx.Paged, error)
@@ -38,22 +39,22 @@ func (s *service) SetOnSubmitted(fn func(ctx context.Context, id, message string
 	s.onSubmitted = fn
 }
 
-func (s *service) Submit(ctx context.Context, userID int64, req dto.CreateFeedbackRequest, attachmentURL *string) (*dto.FeedbackResponse, error) {
+func (s *service) prepareSubmit(ctx context.Context, userID int64, req dto.CreateFeedbackRequest) (string, *string, *string, error) {
 	if userID <= 0 {
-		return nil, apperr.New(http.StatusUnauthorized, "Authentication required", "UNAUTHORIZED")
+		return "", nil, nil, apperr.New(http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required")
 	}
 
 	content := strings.TrimSpace(req.GetContent())
 	if req.Rating == nil && content == "" {
-		return nil, apperr.New(http.StatusBadRequest, "Either a rating or feedback message is required", "VALIDATION_ERROR")
+		return "", nil, nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "Either a rating or feedback message is required")
 	}
 
 	if req.Rating != nil && (*req.Rating < 1 || *req.Rating > 5) {
-		return nil, apperr.New(http.StatusBadRequest, "Rating must be between 1 and 5", "VALIDATION_ERROR")
+		return "", nil, nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "Rating must be between 1 and 5")
 	}
 
 	if len([]rune(content)) > 1000 {
-		return nil, apperr.New(http.StatusBadRequest, "Feedback message must be 1000 characters or fewer", "VALIDATION_ERROR")
+		return "", nil, nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "Feedback message must be 1000 characters or fewer")
 	}
 
 	var platform *string
@@ -63,24 +64,38 @@ func (s *service) Submit(ctx context.Context, userID int64, req dto.CreateFeedba
 		case "ANDROID", "IOS", "WEB":
 			platform = &p
 		default:
-			return nil, apperr.New(http.StatusBadRequest, "Platform must be ANDROID, IOS or WEB", "VALIDATION_ERROR")
+			return "", nil, nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "Platform must be ANDROID, IOS or WEB")
 		}
 	}
 
 	var appVersion *string
 	if req.AppVersion != nil && strings.TrimSpace(*req.AppVersion) != "" {
 		v := strings.TrimSpace(*req.AppVersion)
-		if len(v) > 50 {
-			v = v[:50]
+		if r := []rune(v); len(r) > 50 {
+			v = string(r[:50])
 		}
 		appVersion = &v
 	}
-// Ensure a user can submit only once
-if _, err := s.repo.GetByUserID(ctx, userID); err == nil {
-	return nil, apperr.New(http.StatusConflict, "Feedback already submitted", "ALREADY_EXISTS")
-} else if err != repository.ErrNotFound {
-	return nil, err
+
+	// Ensure a user can submit only once before saving any attachments.
+	if _, err := s.repo.GetByUserID(ctx, userID); err == nil {
+		return "", nil, nil, apperr.New(http.StatusConflict, "ALREADY_EXISTS", "Feedback already submitted")
+	} else if !errors.Is(err, repository.ErrNotFound) {
+		return "", nil, nil, err
+	}
+	return content, platform, appVersion, nil
 }
+
+func (s *service) ValidateSubmit(ctx context.Context, userID int64, req dto.CreateFeedbackRequest) error {
+	_, _, _, err := s.prepareSubmit(ctx, userID, req)
+	return err
+}
+
+func (s *service) Submit(ctx context.Context, userID int64, req dto.CreateFeedbackRequest, attachmentURL *string) (*dto.FeedbackResponse, error) {
+	content, platform, appVersion, err := s.prepareSubmit(ctx, userID, req)
+	if err != nil {
+		return nil, err
+	}
 
 	entity := &domain.Feedback{
 		UserID:        &userID,
@@ -94,6 +109,9 @@ if _, err := s.repo.GetByUserID(ctx, userID); err == nil {
 
 	saved, err := s.repo.Create(ctx, entity)
 	if err != nil {
+		if errors.Is(err, repository.ErrAlreadyExists) {
+			return nil, apperr.New(http.StatusConflict, "ALREADY_EXISTS", "Feedback already submitted")
+		}
 		return nil, err
 	}
 
@@ -114,13 +132,13 @@ if _, err := s.repo.GetByUserID(ctx, userID); err == nil {
 
 func (s *service) GetByID(ctx context.Context, id string) (*dto.FeedbackResponse, error) {
 	if !httpx.ValidUUID(id) {
-		return nil, apperr.New(http.StatusBadRequest, "Invalid feedback id", "VALIDATION_ERROR")
+		return nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "Invalid feedback id")
 	}
 
 	item, err := s.repo.GetByID(ctx, id)
 	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
-			return nil, apperr.New(http.StatusNotFound, "Feedback not found", "NOT_FOUND")
+			return nil, apperr.New(http.StatusNotFound, "NOT_FOUND", "Feedback not found")
 		}
 		return nil, err
 	}
@@ -130,13 +148,13 @@ func (s *service) GetByID(ctx context.Context, id string) (*dto.FeedbackResponse
 
 func (s *service) ListAll(ctx context.Context, filter dto.FeedbackFilter) (*httpx.Paged, error) {
 	if filter.Rating != nil && (*filter.Rating < 1 || *filter.Rating > 5) {
-		return nil, apperr.New(http.StatusBadRequest, "Rating filter must be between 1 and 5", "VALIDATION_ERROR")
+		return nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "Rating filter must be between 1 and 5")
 	}
 
 	if filter.Status != nil && strings.TrimSpace(*filter.Status) != "" {
 		upper := strings.ToUpper(strings.TrimSpace(*filter.Status))
 		if !domain.FeedbackStatus(upper).Valid() {
-			return nil, apperr.New(http.StatusBadRequest, "Status must be NEW, REVIEWING, RESOLVED or CLOSED", "VALIDATION_ERROR")
+			return nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "Status must be NEW, REVIEWING, RESOLVED or CLOSED")
 		}
 		filter.Status = &upper
 	}
@@ -157,7 +175,7 @@ func (s *service) ListAll(ctx context.Context, filter dto.FeedbackFilter) (*http
 
 func (s *service) ListMine(ctx context.Context, userID int64, page, size int) (*httpx.Paged, error) {
 	if userID <= 0 {
-		return nil, apperr.New(http.StatusUnauthorized, "Authentication required", "UNAUTHORIZED")
+		return nil, apperr.New(http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required")
 	}
 
 	items, total, err := s.repo.ListByUserID(ctx, userID, page, size)
@@ -176,18 +194,18 @@ func (s *service) ListMine(ctx context.Context, userID int64, page, size int) (*
 
 func (s *service) UpdateStatus(ctx context.Context, id string, adminID int64, req dto.UpdateFeedbackRequest) (*dto.FeedbackResponse, error) {
 	if !httpx.ValidUUID(id) {
-		return nil, apperr.New(http.StatusBadRequest, "Invalid feedback id", "VALIDATION_ERROR")
+		return nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "Invalid feedback id")
 	}
 
 	if req.Status == nil && req.AdminNote == nil {
-		return nil, apperr.New(http.StatusBadRequest, "No fields to update", "VALIDATION_ERROR")
+		return nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "No fields to update")
 	}
 
 	var statusVal *string
-	if req.Status != nil && strings.TrimSpace(*req.Status) != "" {
+	if req.Status != nil {
 		upper := strings.ToUpper(strings.TrimSpace(*req.Status))
-		if !domain.FeedbackStatus(upper).Valid() {
-			return nil, apperr.New(http.StatusBadRequest, "Status must be NEW, REVIEWING, RESOLVED or CLOSED", "VALIDATION_ERROR")
+		if upper == "" || !domain.FeedbackStatus(upper).Valid() {
+			return nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "Status must be NEW, REVIEWING, RESOLVED or CLOSED")
 		}
 		statusVal = &upper
 	}
@@ -196,7 +214,7 @@ func (s *service) UpdateStatus(ctx context.Context, id string, adminID int64, re
 	if req.AdminNote != nil {
 		note := strings.TrimSpace(*req.AdminNote)
 		if len([]rune(note)) > 1000 {
-			return nil, apperr.New(http.StatusBadRequest, "Admin note must be 1000 characters or fewer", "VALIDATION_ERROR")
+			return nil, apperr.New(http.StatusBadRequest, "VALIDATION_ERROR", "Admin note must be 1000 characters or fewer")
 		}
 		adminNoteVal = &note
 	}
@@ -204,7 +222,7 @@ func (s *service) UpdateStatus(ctx context.Context, id string, adminID int64, re
 	updated, err := s.repo.Update(ctx, id, statusVal, adminNoteVal, adminID)
 	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
-			return nil, apperr.New(http.StatusNotFound, "Feedback not found", "NOT_FOUND")
+			return nil, apperr.New(http.StatusNotFound, "NOT_FOUND", "Feedback not found")
 		}
 		return nil, err
 	}

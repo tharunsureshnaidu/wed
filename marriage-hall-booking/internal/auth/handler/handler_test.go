@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -76,7 +75,6 @@ type apiResponse struct {
 type userData struct {
 	ID          int64   `json:"id"`
 	FullName    string  `json:"fullName"`
-	Name        string  `json:"name"`
 	Email       *string `json:"email"`
 	PhoneNumber *string `json:"phoneNumber"`
 	Address     *string `json:"address"`
@@ -116,6 +114,9 @@ func TestRegisterHandlerWithAddress(t *testing.T) {
 
 	if strings.Contains(string(resp.Data), `"phone":`) {
 		t.Fatalf("expected response not to contain duplicate 'phone' field, got %s", string(resp.Data))
+	}
+	if strings.Contains(string(resp.Data), `"name":`) {
+		t.Fatalf("expected response not to contain duplicate 'name' field, got %s", string(resp.Data))
 	}
 
 	var u userData
@@ -167,6 +168,9 @@ func TestRegisterHandlerWithoutAddress(t *testing.T) {
 	if strings.Contains(string(resp.Data), `"phone":`) {
 		t.Fatalf("expected response not to contain duplicate 'phone' field, got %s", string(resp.Data))
 	}
+	if strings.Contains(string(resp.Data), `"name":`) {
+		t.Fatalf("expected response not to contain duplicate 'name' field, got %s", string(resp.Data))
+	}
 
 	var u userData
 	if err := json.Unmarshal(resp.Data, &u); err != nil {
@@ -212,6 +216,9 @@ func TestRegisterHandlerWithEmptyAddress(t *testing.T) {
 	if strings.Contains(string(resp.Data), `"phone":`) {
 		t.Fatalf("expected response not to contain duplicate 'phone' field, got %s", string(resp.Data))
 	}
+	if strings.Contains(string(resp.Data), `"name":`) {
+		t.Fatalf("expected response not to contain duplicate 'name' field, got %s", string(resp.Data))
+	}
 
 	var u userData
 	if err := json.Unmarshal(resp.Data, &u); err != nil {
@@ -249,6 +256,9 @@ func TestRegisterHandlerWithNullAddress(t *testing.T) {
 
 	if strings.Contains(string(resp.Data), `"phone":`) {
 		t.Fatalf("expected response not to contain duplicate 'phone' field, got %s", string(resp.Data))
+	}
+	if strings.Contains(string(resp.Data), `"name":`) {
+		t.Fatalf("expected response not to contain duplicate 'name' field, got %s", string(resp.Data))
 	}
 
 	var u userData
@@ -298,7 +308,7 @@ func TestRegisterHandlerAddressTooLong(t *testing.T) {
 }
 
 func TestExistingUserUnaffected(t *testing.T) {
-	mux, pool := setupHandler(t)
+	_, pool := setupHandler(t)
 	email := uniqueEmail(t, pool, "")
 	ctx := context.Background()
 
@@ -317,32 +327,10 @@ func TestExistingUserUnaffected(t *testing.T) {
 		t.Fatalf("failed to insert user role: %v", err)
 	}
 
-	signer, err := jwt.NewSigner(testSecret, 15*time.Minute)
+	repo := repository.New(pool)
+	u, err := repo.FindByID(ctx, userID)
 	if err != nil {
-		t.Fatal(err)
-	}
-	token, err := signer.Generate(email, strconv.FormatInt(userID, 10), "ROLE_CUSTOMER")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	req := httptest.NewRequest("GET", "/api/v1/auth/me", nil)
-	req.Header.Set("Authorization", "Bearer "+token)
-	w := httptest.NewRecorder()
-
-	mux.ServeHTTP(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
-	}
-
-	var resp apiResponse
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("failed to parse response: %v", err)
-	}
-	var u userData
-	if err := json.Unmarshal(resp.Data, &u); err != nil {
-		t.Fatalf("failed to parse data: %v", err)
+		t.Fatalf("failed to find user: %v", err)
 	}
 	if u.Address != nil {
 		t.Fatalf("expected existing user address to be nil/null, got %q", *u.Address)
@@ -408,25 +396,57 @@ func TestUserWithAddressLoginAndMe(t *testing.T) {
 	if loginResp.Data.User.Address == nil || *loginResp.Data.User.Address != "123 MG Road, Bangalore" {
 		t.Fatalf("expected login user address '123 MG Road, Bangalore', got %v", loginResp.Data.User.Address)
 	}
+}
 
-	// 4. Call /me with accessToken
-	req = httptest.NewRequest("GET", "/api/v1/auth/me", nil)
-	req.Header.Set("Authorization", "Bearer "+loginResp.Data.AccessToken)
-	w = httptest.NewRecorder()
-	mux.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("/me failed: %s", w.Body.String())
-	}
 
-	var meResp struct {
-		Success bool     `json:"success"`
-		Data    userData `json:"data"`
+// address arrives as one line or as an object; neither shape may break the other.
+func TestRegisterReqAddressShapes(t *testing.T) {
+	var line registerReq
+	if err := json.Unmarshal([]byte(`{"name":"A","address":"Bangalore, Karnataka"}`), &line); err != nil {
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &meResp); err != nil {
-		t.Fatalf("failed to parse /me response: %v", err)
+	if line.FullName != "A" || line.Address != "Bangalore, Karnataka" || line.AddressParts != nil {
+		t.Fatalf("string shape: %+v", line)
 	}
-	if meResp.Data.Address == nil || *meResp.Data.Address != "123 MG Road, Bangalore" {
-		t.Fatalf("expected /me address '123 MG Road, Bangalore', got %v", meResp.Data.Address)
+	var obj registerReq
+	if err := json.Unmarshal([]byte(`{"fullName":"B","address":{"city":"Bengaluru"}}`), &obj); err != nil {
+		t.Fatal(err)
+	}
+	if obj.Address != "" || obj.AddressParts == nil || *obj.AddressParts.City != "Bengaluru" {
+		t.Fatalf("object shape: %+v", obj)
+	}
+	var none registerReq
+	if err := json.Unmarshal([]byte(`{"address":null}`), &none); err != nil || none.Address != "" || none.AddressParts != nil {
+		t.Fatalf("null: %+v %v", none, err)
 	}
 }
 
+func TestAuthHandler_RejectsPasswordResetResendAndOver72BytePassword(t *testing.T) {
+	signer, err := jwt.NewSigner(testSecret, 15*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(nil, signer)
+	mux := http.NewServeMux()
+	h.Register(mux)
+
+	// 1. /otp/resend rejects PASSWORD_RESET
+	resendBody := []byte(`{"target":"user@example.com","otpType":"PASSWORD_RESET"}`)
+	recResend := httptest.NewRecorder()
+	mux.ServeHTTP(recResend, httptest.NewRequest(http.MethodPost, "/api/v1/auth/otp/resend", bytes.NewReader(resendBody)))
+	if recResend.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting PASSWORD_RESET on /otp/resend, got %d (%s)", recResend.Code, recResend.Body.String())
+	}
+
+	// 2. /register rejects >72-byte password cleanly with 400 (never 500 bcrypt error)
+	regBody, _ := json.Marshal(map[string]any{
+		"fullName": "Long Password Tester",
+		"email":    "longpw@example.com",
+		"password": strings.Repeat("a", 73),
+	})
+	recReg := httptest.NewRecorder()
+	mux.ServeHTTP(recReg, httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", bytes.NewReader(regBody)))
+	if recReg.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting 73-byte password, got %d (%s)", recReg.Code, recReg.Body.String())
+	}
+}

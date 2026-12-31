@@ -102,6 +102,16 @@ func (s *Signer) Parse(token string) (*Claims, error) {
 	if len(parts) != 3 {
 		return nil, ErrInvalid
 	}
+	hdrRaw, err := dec(parts[0])
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	var hdr struct {
+		Alg string `json:"alg"`
+	}
+	if err := json.Unmarshal(hdrRaw, &hdr); err != nil || hdr.Alg != "HS256" {
+		return nil, ErrInvalid
+	}
 	body := parts[0] + "." + parts[1]
 	sig, err := dec(parts[2])
 	if err != nil {
@@ -118,6 +128,9 @@ func (s *Signer) Parse(token string) (*Claims, error) {
 	var c Claims
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return nil, ErrInvalid
+	}
+	if c.IssuedMs == 0 && c.Issued > 0 {
+		c.IssuedMs = c.Issued * 1000
 	}
 	if time.Now().Unix() >= c.Expires {
 		return nil, ErrExpired

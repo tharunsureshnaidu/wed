@@ -40,18 +40,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 
 	mux.Handle("POST /api/v1/quotes/request", a(h.request))
 	mux.Handle("GET /api/v1/quotes/my-requests", a(h.myRequests))
-	mux.Handle("GET /api/v1/quotes/owner", a(h.ownerQuotes))
-	mux.Handle("GET /api/v1/quotes/owner/stats", a(h.ownerStats))
-	mux.Handle("GET /api/v1/quotes/{id}", a(h.get))
-	mux.Handle("POST /api/v1/quotes/{id}/reply", a(h.reply))
 	mux.Handle("POST /api/v1/quotes/{id}/counter", a(h.counter))
-	mux.Handle("POST /api/v1/quotes/{id}/accept", a(h.accept))
-	mux.Handle("POST /api/v1/quotes/{id}/reject", a(h.reject))
 	mux.Handle("POST /api/v1/quotes/{id}/cancel", a(h.cancel))
-	mux.Handle("POST /api/v1/quotes/{id}/messages", a(h.postMessage))
-	mux.Handle("GET /api/v1/quotes/{id}/messages", a(h.listMessages))
-	mux.Handle("POST /api/v1/quotes/{id}/attachments", a(h.addAttachment))
-	mux.Handle("GET /api/v1/quotes/{id}/attachments", a(h.listAttachments))
 	mux.Handle("POST /api/v1/quotes/{id}/convert-to-booking", a(h.convert))
 }
 
@@ -66,8 +56,23 @@ type quoteParty struct {
 	StartTime  *string
 	EndTime    *string
 	SlotType   *string
+	ValidUntil *time.Time
+	Quoted     *float64
 	IsCustomer bool
 	IsOwner    bool
+}
+
+// ist is the venue clock. India keeps no DST, so a fixed zone needs no tzdata
+// in the image.
+var ist = time.FixedZone("IST", 5*3600+30*60)
+
+// expired reports whether an offer's valid_until date has passed. The date is
+// inclusive: an offer valid until the 10th can still be taken on the 10th.
+func expired(validUntil *time.Time, now time.Time) bool {
+	if validUntil == nil {
+		return false
+	}
+	return validUntil.Format("2006-01-02") < now.In(ist).Format("2006-01-02")
 }
 
 // load fetches a quote and establishes which side of the negotiation the caller
@@ -83,11 +88,12 @@ func (h *Handler) load(w http.ResponseWriter, r *http.Request) (*quoteParty, boo
 	q.QuoteID = id
 	err := h.db.QueryRow(r.Context(),
 		`SELECT q.customer_id, f.owner_id, q.facility_id, q.status, q.event_date,
-		        COALESCE(q.end_date, q.event_date), q.start_time, q.end_time, q.slot_type
+		        COALESCE(q.end_date, q.event_date), q.start_time, q.end_time, q.slot_type,
+		        q.valid_until, q.quoted_amount
 		 FROM quotes q JOIN facilities f ON f.id = q.facility_id
 		 WHERE q.id = $1`, id).
 		Scan(&q.CustomerID, &q.OwnerID, &q.FacilityID, &q.Status, &q.EventDate,
-			&q.EndDate, &q.StartTime, &q.EndTime, &q.SlotType)
+			&q.EndDate, &q.StartTime, &q.EndTime, &q.SlotType, &q.ValidUntil, &q.Quoted)
 	if errors.Is(err, pgx.ErrNoRows) {
 		response.Error(w, http.StatusNotFound, "Quote not found", "QUOTE_NOT_FOUND")
 		return nil, false
@@ -100,7 +106,8 @@ func (h *Handler) load(w http.ResponseWriter, r *http.Request) (*quoteParty, boo
 	userID, _ := middleware.UserID(r.Context())
 	q.IsCustomer = userID == q.CustomerID
 	q.IsOwner = userID == q.OwnerID
-	if !q.IsCustomer && !q.IsOwner && !middleware.HasRole(r.Context(), domain.RoleAdmin) {
+	isAdmin := middleware.HasRole(r.Context(), domain.RoleAdmin) || middleware.HasRole(r.Context(), domain.RoleSuperAdmin)
+	if !q.IsCustomer && !q.IsOwner && !isAdmin {
 		response.Error(w, http.StatusNotFound, "Quote not found", "QUOTE_NOT_FOUND")
 		return nil, false
 	}
@@ -179,7 +186,8 @@ func (h *Handler) request(w http.ResponseWriter, r *http.Request) {
 	eventDate, err := time.Parse("2006-01-02", start)
 	if err != nil {
 		e = append(e, "startDate must be YYYY-MM-DD")
-	} else if eventDate.Before(time.Now().Truncate(24 * time.Hour)) {
+	} else if start < time.Now().In(ist).Format("2006-01-02") {
+		// Today in IST: UTC midnight kept yesterday bookable until 05:30.
 		e = append(e, "startDate cannot be in the past")
 	}
 
@@ -271,12 +279,7 @@ type versionReq struct {
 	ValidUntil    *string    `json:"validUntil"`
 }
 
-// reply is the owner quoting a price. counter is the customer proposing a
-// different one; both create a new immutable version.
-func (h *Handler) reply(w http.ResponseWriter, r *http.Request) {
-	h.addVersion(w, r, "OWNER", "REPLIED")
-}
-
+// counter is the customer proposing a different price; creates a new immutable version.
 func (h *Handler) counter(w http.ResponseWriter, r *http.Request) {
 	h.addVersion(w, r, "CUSTOMER", "COUNTERED")
 }
@@ -324,6 +327,15 @@ func (h *Handler) addVersion(w http.ResponseWriter, r *http.Request, role, newSt
 	if req.Discount < 0 || req.Tax < 0 || req.ServiceCharge < 0 {
 		e = append(e, "discount, tax and serviceCharge cannot be negative")
 	}
+	// Checked here so a bad date is a 400, not a cast failure (500) in the INSERT.
+	if req.ValidUntil != nil && *req.ValidUntil == "" {
+		req.ValidUntil = nil
+	}
+	if req.ValidUntil != nil {
+		if _, err := time.Parse("2006-01-02", *req.ValidUntil); err != nil {
+			e = append(e, "validUntil must be YYYY-MM-DD")
+		}
+	}
 	if len(e) > 0 {
 		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
 		return
@@ -354,6 +366,20 @@ func (h *Handler) addVersion(w http.ResponseWriter, r *http.Request, role, newSt
 		return
 	}
 	defer tx.Rollback(r.Context())
+
+	// Lock the quote and re-read its status: the check above ran before the
+	// lock, and a concurrent accept must not have its price changed under it.
+	var status string
+	if err := tx.QueryRow(r.Context(),
+		`SELECT status FROM quotes WHERE id = $1 FOR UPDATE`, q.QuoteID).Scan(&status); err != nil {
+		httpx.Fail(w, err)
+		return
+	}
+	switch status {
+	case "ACCEPTED", "REJECTED", "CANCELLED", "CONVERTED":
+		response.Error(w, http.StatusConflict, "Quote is already "+status, "INVALID_STATE")
+		return
+	}
 
 	var versionNo int
 	if err := tx.QueryRow(r.Context(),
@@ -531,30 +557,6 @@ func (h *Handler) viewOf(ctx context.Context, quoteID string) (*quoteView, error
 	return &out, nil
 }
 
-func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
-	q, ok := h.load(w, r)
-	if !ok {
-		return
-	}
-	out, err := h.viewOf(r.Context(), q.QuoteID)
-	if err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	// "quote"/"versions" kept alongside the flat fields: both shipped already.
-	response.OK(w, "Quote retrieved successfully", map[string]any{
-		"id": out.ID, "facilityId": out.FacilityID, "facilityName": out.FacilityName,
-		"customerId": out.CustomerID, "ownerId": out.OwnerID, "status": out.Status,
-		"eventType": out.EventType, "eventDate": out.EventDate, "slotType": out.SlotType,
-		"guestCount": out.GuestCount, "budgetMin": out.BudgetMin, "budgetMax": out.BudgetMax,
-		"specialRequirements": out.SpecialRequirements, "preferredContact": out.PreferredContact,
-		"validUntil": out.ValidUntil, "quotedAmount": out.QuotedAmount,
-		"bookingId": out.BookingID, "createdAt": out.CreatedAt, "updatedAt": out.UpdatedAt,
-		"versions": out.Versions, "messages": out.Messages, "attachments": out.Attachments,
-		"quote": out,
-	})
-}
-
 type versionView struct {
 	ID            string     `json:"id"`
 	VersionNo     int        `json:"versionNo"`
@@ -595,11 +597,6 @@ func (h *Handler) versionsOf(ctx context.Context, quoteID string) ([]versionView
 func (h *Handler) myRequests(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserID(r.Context())
 	h.listQuotes(w, r, `q.customer_id = $1`, userID)
-}
-
-func (h *Handler) ownerQuotes(w http.ResponseWriter, r *http.Request) {
-	userID, _ := middleware.UserID(r.Context())
-	h.listQuotes(w, r, `f.owner_id = $1`, userID)
 }
 
 func (h *Handler) listQuotes(w http.ResponseWriter, r *http.Request, where string, userID int64) {
@@ -652,83 +649,15 @@ func (h *Handler) listQuotes(w http.ResponseWriter, r *http.Request, where strin
 		x.EventDate = x.StartDate
 		out = append(out, x)
 	}
+	if err := rows.Err(); err != nil {
+		httpx.Fail(w, err)
+		return
+	}
 	response.OK(w, "Quotes retrieved successfully", httpx.NewPaged(out, page, size, total))
-}
-
-func (h *Handler) ownerStats(w http.ResponseWriter, r *http.Request) {
-	userID, _ := middleware.UserID(r.Context())
-	// Java's QuoteStatsDTO is totalRequests/pending/accepted/rejected/booked/
-	// conversionRate; pending is anything still awaiting a decision and booked
-	// is a converted quote. The finer per-status counts shipped already.
-	var s struct {
-		TotalRequests  int64   `json:"totalRequests"`
-		Pending        int64   `json:"pending"`
-		Accepted       int64   `json:"accepted"`
-		Rejected       int64   `json:"rejected"`
-		Booked         int64   `json:"booked"`
-		ConversionRate float64 `json:"conversionRate"`
-
-		Total     int64    `json:"total"`
-		Requested int64    `json:"requested"`
-		Replied   int64    `json:"replied"`
-		Countered int64    `json:"countered"`
-		Converted int64    `json:"converted"`
-		AvgQuoted *float64 `json:"avgQuotedAmount"`
-	}
-	err := h.db.QueryRow(r.Context(),
-		`SELECT count(*),
-		        count(*) FILTER (WHERE q.status = 'REQUESTED'),
-		        count(*) FILTER (WHERE q.status = 'REPLIED'),
-		        count(*) FILTER (WHERE q.status = 'COUNTERED'),
-		        count(*) FILTER (WHERE q.status = 'ACCEPTED'),
-		        count(*) FILTER (WHERE q.status = 'REJECTED'),
-		        count(*) FILTER (WHERE q.status = 'CONVERTED'),
-		        avg(q.quoted_amount)
-		 FROM quotes q JOIN facilities f ON f.id = q.facility_id
-		 WHERE f.owner_id = $1`, userID).
-		Scan(&s.Total, &s.Requested, &s.Replied, &s.Countered, &s.Accepted,
-			&s.Rejected, &s.Converted, &s.AvgQuoted)
-	if err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	s.TotalRequests = s.Total
-	s.Pending = s.Requested + s.Replied + s.Countered
-	s.Booked = s.Converted
-	if s.Total > 0 {
-		s.ConversionRate = float64(s.Converted) / float64(s.Total)
-	}
-	response.OK(w, "Quote stats retrieved successfully", s)
-}
-
-func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
-	q, ok := h.load(w, r)
-	if !ok {
-		return
-	}
-	// Either side can accept, but only a quote that actually carries a price.
-	if q.Status != "REPLIED" && q.Status != "COUNTERED" {
-		response.Error(w, http.StatusConflict,
-			"Only a quoted or countered quote can be accepted", "INVALID_STATUS_TRANSITION")
-		return
-	}
-	if _, err := h.db.Exec(r.Context(),
-		`UPDATE quotes SET status = 'ACCEPTED', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
-		q.QuoteID); err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	response.OK(w, "Quote accepted successfully", map[string]any{
-		"id": q.QuoteID, "status": "ACCEPTED",
-	})
 }
 
 type reasonReq struct {
 	Reason string `json:"reason"`
-}
-
-func (h *Handler) reject(w http.ResponseWriter, r *http.Request) {
-	h.settle(w, r, "REJECTED", "rejected")
 }
 
 func (h *Handler) cancel(w http.ResponseWriter, r *http.Request) {
@@ -740,8 +669,11 @@ func (h *Handler) settle(w http.ResponseWriter, r *http.Request, status, verb st
 	if !ok {
 		return
 	}
+	// Only an open negotiation can be settled. Re-settling a REJECTED quote
+	// as CANCELLED flipped it and wrote a second audit row, double-counting it.
 	switch q.Status {
-	case "CONVERTED", "ACCEPTED":
+	case "REQUESTED", "REPLIED", "COUNTERED":
+	default:
 		response.Error(w, http.StatusConflict,
 			"Quote is already "+q.Status, "INVALID_STATE")
 		return
@@ -750,11 +682,17 @@ func (h *Handler) settle(w http.ResponseWriter, r *http.Request, status, verb st
 	if r.ContentLength > 0 && !httpx.Decode(w, r, &req) {
 		return
 	}
-	if _, err := h.db.Exec(r.Context(),
+	tag, err := h.db.Exec(r.Context(),
 		`UPDATE quotes SET status = $2, rejection_reason = NULLIF($3,''),
-		    updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
-		q.QuoteID, status, req.Reason); err != nil {
+		    updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND status = $4`,
+		q.QuoteID, status, req.Reason, q.Status)
+	if err != nil {
 		httpx.Fail(w, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		response.Error(w, http.StatusConflict,
+			"The quote changed while you were viewing it; reload and try again", "QUOTE_CHANGED")
 		return
 	}
 	actor, _ := middleware.UserID(r.Context())
@@ -766,161 +704,6 @@ func (h *Handler) settle(w http.ResponseWriter, r *http.Request, status, verb st
 	response.OK(w, "Quote "+verb+" successfully", map[string]any{
 		"id": q.QuoteID, "status": status,
 	})
-}
-
-type messageReq struct {
-	MessageType string `json:"messageType"`
-	Content     string `json:"content"`
-	Message     string `json:"message"`
-}
-
-func (h *Handler) postMessage(w http.ResponseWriter, r *http.Request) {
-	q, ok := h.load(w, r)
-	if !ok {
-		return
-	}
-	var req messageReq
-	if !httpx.Decode(w, r, &req) {
-		return
-	}
-	content := req.Content
-	if content == "" {
-		content = req.Message
-	}
-	if content == "" {
-		response.Error(w, http.StatusBadRequest, "content is required", "VALIDATION_ERROR")
-		return
-	}
-	msgType := req.MessageType
-	if msgType == "" {
-		msgType = "TEXT"
-	}
-
-	userID, _ := middleware.UserID(r.Context())
-	var id int64
-	if err := h.db.QueryRow(r.Context(),
-		`INSERT INTO quote_messages (quote_id, sender_id, message, message_type)
-		 VALUES ($1,$2,$3,$4) RETURNING id`,
-		q.QuoteID, userID, content, msgType).Scan(&id); err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	response.OK(w, "Message sent successfully", map[string]any{
-		"id": id, "quoteId": q.QuoteID, "content": content, "messageType": msgType,
-	})
-}
-
-func (h *Handler) listMessages(w http.ResponseWriter, r *http.Request) {
-	q, ok := h.load(w, r)
-	if !ok {
-		return
-	}
-	rows, err := h.db.Query(r.Context(),
-		`SELECT m.id, m.sender_id, u.full_name, m.message,
-		        COALESCE(m.message_type,'TEXT'), m.created_at
-		 FROM quote_messages m JOIN users u ON u.id = m.sender_id
-		 WHERE m.quote_id = $1 ORDER BY m.created_at`, q.QuoteID)
-	if err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	defer rows.Close()
-	type row struct {
-		ID          int64     `json:"id"`
-		SenderID    int64     `json:"senderId"`
-		SenderName  string    `json:"senderName"`
-		Content     string    `json:"content"`
-		MessageType string    `json:"messageType"`
-		CreatedAt   time.Time `json:"createdAt"`
-	}
-	out := []row{}
-	for rows.Next() {
-		var x row
-		if err := rows.Scan(&x.ID, &x.SenderID, &x.SenderName, &x.Content,
-			&x.MessageType, &x.CreatedAt); err != nil {
-			httpx.Fail(w, err)
-			return
-		}
-		out = append(out, x)
-	}
-	response.OK(w, "Messages retrieved successfully", out)
-}
-
-type attachmentReq struct {
-	FileName    string  `json:"fileName"`
-	FileURL     string  `json:"fileUrl"`
-	ContentType *string `json:"contentType"`
-	SizeBytes   *int64  `json:"sizeBytes"`
-}
-
-// addAttachment records a reference to an already-uploaded file. There is no
-// object store wired up here, so the URL is supplied by the caller rather than
-// produced by an upload.
-func (h *Handler) addAttachment(w http.ResponseWriter, r *http.Request) {
-	q, ok := h.load(w, r)
-	if !ok {
-		return
-	}
-	var req attachmentReq
-	if !httpx.Decode(w, r, &req) {
-		return
-	}
-	var e validate.Errors
-	e.Required("fileName", req.FileName)
-	e.Required("fileUrl", req.FileURL)
-	if len(e) > 0 {
-		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
-		return
-	}
-	userID, _ := middleware.UserID(r.Context())
-	var id string
-	if err := h.db.QueryRow(r.Context(),
-		`INSERT INTO quote_attachments (quote_id, uploaded_by, file_name, file_url,
-		    content_type, size_bytes)
-		 VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
-		q.QuoteID, userID, req.FileName, req.FileURL, req.ContentType, req.SizeBytes).
-		Scan(&id); err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	response.OK(w, "Attachment added successfully", map[string]any{
-		"id": id, "quoteId": q.QuoteID, "fileName": req.FileName, "fileUrl": req.FileURL,
-	})
-}
-
-func (h *Handler) listAttachments(w http.ResponseWriter, r *http.Request) {
-	q, ok := h.load(w, r)
-	if !ok {
-		return
-	}
-	rows, err := h.db.Query(r.Context(),
-		`SELECT id, file_name, file_url, content_type, size_bytes, uploaded_by, created_at
-		 FROM quote_attachments WHERE quote_id = $1 ORDER BY created_at`, q.QuoteID)
-	if err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	defer rows.Close()
-	type row struct {
-		ID          string    `json:"id"`
-		FileName    string    `json:"fileName"`
-		FileURL     string    `json:"fileUrl"`
-		ContentType *string   `json:"contentType"`
-		SizeBytes   *int64    `json:"sizeBytes"`
-		UploadedBy  int64     `json:"uploadedBy"`
-		CreatedAt   time.Time `json:"createdAt"`
-	}
-	out := []row{}
-	for rows.Next() {
-		var x row
-		if err := rows.Scan(&x.ID, &x.FileName, &x.FileURL, &x.ContentType,
-			&x.SizeBytes, &x.UploadedBy, &x.CreatedAt); err != nil {
-			httpx.Fail(w, err)
-			return
-		}
-		out = append(out, x)
-	}
-	response.OK(w, "Attachments retrieved successfully", out)
 }
 
 type convertReq struct {
@@ -938,7 +721,8 @@ func (h *Handler) convert(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !q.IsCustomer && !middleware.HasRole(r.Context(), domain.RoleAdmin) {
+	isAdmin := middleware.HasRole(r.Context(), domain.RoleAdmin) || middleware.HasRole(r.Context(), domain.RoleSuperAdmin)
+	if !q.IsCustomer && !isAdmin {
 		response.Error(w, http.StatusForbidden,
 			"Only the customer can convert their quote", "NOT_QUOTE_CUSTOMER")
 		return
@@ -953,16 +737,15 @@ func (h *Handler) convert(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength > 0 && !httpx.Decode(w, r, &req) {
 		return
 	}
-	if req.IdempotentKey == "" {
-		req.IdempotentKey = "quote-" + q.QuoteID
-	}
+	// One quote, one booking: the key is the quote's whatever the client sent,
+	// so two converts racing with different keys cannot book twice.
+	req.IdempotentKey = "quote-" + q.QuoteID
 
-	var agreed *float64
-	if err := h.db.QueryRow(r.Context(),
-		`SELECT quoted_amount FROM quotes WHERE id = $1`, q.QuoteID).Scan(&agreed); err != nil {
-		httpx.Fail(w, err)
+	if expired(q.ValidUntil, time.Now()) {
+		response.Error(w, http.StatusConflict, "This offer has expired", "QUOTE_EXPIRED")
 		return
 	}
+	agreed := q.Quoted
 	if agreed == nil {
 		// Java: a quote with no version has nothing to convert.
 		response.Error(w, http.StatusConflict,
@@ -989,7 +772,8 @@ func (h *Handler) convert(w http.ResponseWriter, r *http.Request) {
 
 	if _, err := h.db.Exec(r.Context(),
 		`UPDATE quotes SET status = 'CONVERTED', booking_id = $2,
-		    updated_at = CURRENT_TIMESTAMP WHERE id = $1`, q.QuoteID, b.ID); err != nil {
+		    updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND status = 'ACCEPTED'`,
+		q.QuoteID, b.ID); err != nil {
 		httpx.Fail(w, err)
 		return
 	}

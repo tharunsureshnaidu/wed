@@ -103,3 +103,9 @@ func TestInSpool(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultSpoolDirOutsidePublicUploads(t *testing.T) {
+	if strings.HasPrefix(filepath.ToSlash(filepath.Clean(SpoolDir)), "uploads/") || filepath.Clean(SpoolDir) == "uploads" {
+		t.Fatalf("default SpoolDir %q must stay outside public uploads directory", SpoolDir)
+	}
+}

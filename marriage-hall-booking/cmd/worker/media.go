@@ -47,12 +47,24 @@ func mediaUploader(db *pgxpool.Pool, store storage.Store) events.Handler {
 		}
 		start := time.Now()
 
-		f, err := os.Open(up.SpoolPath)
+		fi, err := os.Lstat(up.SpoolPath)
 		if err != nil {
 			// The spool file is gone: either this event was already processed
-			// and cleaned up, or the file was lost. Retrying cannot help.
+			// and cleaned up, or the file was lost. Never overwrite a READY row.
 			markFailed(ctx, db, table, up.MediaID, "spooled file missing")
 			logger.Error("spool file missing", "mediaId", up.MediaID,
+				"path", up.SpoolPath, logger.Err(err))
+			return nil
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			markFailed(ctx, db, table, up.MediaID, "spool path rejected")
+			return fmt.Errorf("%w: spool symlink rejected: %q", events.ErrPermanent, up.SpoolPath)
+		}
+
+		f, err := os.Open(up.SpoolPath)
+		if err != nil {
+			markFailed(ctx, db, table, up.MediaID, "spooled file unreadable")
+			logger.Error("spool file open failed", "mediaId", up.MediaID,
 				"path", up.SpoolPath, logger.Err(err))
 			return nil
 		}
@@ -64,7 +76,8 @@ func mediaUploader(db *pgxpool.Pool, store storage.Store) events.Handler {
 			FacilityID: up.FacilityID, VendorID: up.VendorID,
 		})
 		if err != nil {
-			markFailed(ctx, db, table, up.MediaID, err.Error())
+			logger.Error("media upload failed", "mediaId", up.MediaID, logger.Err(err))
+			markFailed(ctx, db, table, up.MediaID, "media upload failed")
 			return fmt.Errorf("media upload %s: %w", up.MediaID, err)
 		}
 
@@ -88,7 +101,8 @@ func mediaUploader(db *pgxpool.Pool, store storage.Store) events.Handler {
 
 func markFailed(ctx context.Context, db *pgxpool.Pool, table, mediaID, reason string) {
 	if _, err := db.Exec(ctx,
-		`UPDATE `+table+` SET status = 'FAILED', error_message = $2 WHERE id = $1`,
+		`UPDATE `+table+` SET status = 'FAILED', error_message = $2
+		  WHERE id = $1 AND status <> 'READY'`,
 		mediaID, reason); err != nil {
 		logger.Error("could not mark media failed", "mediaId", mediaID, logger.Err(err))
 	}

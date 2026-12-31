@@ -68,8 +68,8 @@ func trustedProxy(addr string) bool {
 // machine bypass the 5-per-hour registration limit by varying one string -
 // verified against the running service before this was written.
 //
-// When the peer is trusted, the LAST entry is taken: that is the one our own
-// proxy appended, and everything to its left was supplied by the client.
+// When the peer is trusted, X-Forwarded-For is walked right-to-left, skipping
+// intermediate trusted proxy hops so the first untrusted client IP is returned.
 func ClientIP(r *http.Request) string {
 	peer := peerIP(r)
 	if !trustedProxy(peer) {
@@ -77,8 +77,21 @@ func ClientIP(r *http.Request) string {
 	}
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 		hops := strings.Split(xff, ",")
-		if last := strings.TrimSpace(hops[len(hops)-1]); last != "" {
-			return last
+		fallback := ""
+		for i := len(hops) - 1; i >= 0; i-- {
+			hop := strings.TrimSpace(hops[i])
+			if hop == "" {
+				continue
+			}
+			if fallback == "" {
+				fallback = hop
+			}
+			if !trustedProxy(hop) {
+				return hop
+			}
+		}
+		if fallback != "" {
+			return fallback
 		}
 	}
 	return peer

@@ -20,6 +20,8 @@ func TestOptFloatRejectsUnusableCoordinates(t *testing.T) {
 		{"lat", "abc", false, "unparseable"},
 		{"lat", "91", false, "latitude out of range"},
 		{"lng", "181", false, "longitude out of range"},
+		{"lat", "NaN", false, "NaN must never reach Postgres"},
+		{"lng", "NaN", false, "NaN longitude must never reach Postgres"},
 		{"lat", "0", false, "Null Island is an uninitialised object, not a position"},
 		{"lat", "-33.86", true, "southern hemisphere"},
 	}

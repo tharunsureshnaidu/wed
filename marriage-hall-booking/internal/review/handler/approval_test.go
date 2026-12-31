@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -102,4 +103,49 @@ func TestCreateReviewReqValidation(t *testing.T) {
 			t.Errorf("got status %d, want 400 Bad Request", rr.Code)
 		}
 	})
+
+	t.Run("Title exceeding 200 characters returns 400", func(t *testing.T) {
+		body, _ := json.Marshal(map[string]any{
+			"facilityId": "d7f7c967-4ccb-4374-8c05-b027a7312427",
+			"rating":     5,
+			"title":      strings.Repeat("a", 201),
+		})
+		req := httptest.NewRequest("POST", "/api/v1/reviews", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+custToken)
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, req)
+
+		if rr.Code != http.StatusBadRequest {
+			t.Errorf("got status %d, want 400 Bad Request", rr.Code)
+		}
+	})
+}
+
+func TestAdminReviewValidation(t *testing.T) {
+	signer, _ := jwt.NewSigner(testSecret, 24*time.Hour)
+	h := New(nil, signer)
+	mux := http.NewServeMux()
+	h.RegisterAdmin(mux)
+
+	superAdminToken, _ := signer.Generate("super@example.com", "99", domain.RoleSuperAdmin)
+
+	req := httptest.NewRequest("GET", "/api/v1/admin/reviews?facilityId=not-a-uuid", nil)
+	req.Header.Set("Authorization", "Bearer "+superAdminToken)
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid facilityId filter, got %d", rr.Code)
+	}
+
+	body, _ := json.Marshal(map[string]any{
+		"rating": 4,
+		"title":  strings.Repeat("x", 201),
+	})
+	reqUpd := httptest.NewRequest("PUT", "/api/v1/admin/reviews/d7f7c967-4ccb-4374-8c05-b027a7312427", bytes.NewReader(body))
+	reqUpd.Header.Set("Authorization", "Bearer "+superAdminToken)
+	rrUpd := httptest.NewRecorder()
+	mux.ServeHTTP(rrUpd, reqUpd)
+	if rrUpd.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for >200 char title on adminUpdate, got %d", rrUpd.Code)
+	}
 }

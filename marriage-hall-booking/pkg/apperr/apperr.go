@@ -20,6 +20,8 @@ func New(status int, code, message string) *Error {
 func BadRequest(code, msg string) *Error   { return New(http.StatusBadRequest, code, msg) }
 func Unauthorized(code, msg string) *Error { return New(http.StatusUnauthorized, code, msg) }
 func Forbidden(code, msg string) *Error    { return New(http.StatusForbidden, code, msg) }
+func NotFound(code, msg string) *Error     { return New(http.StatusNotFound, code, msg) }
 func Conflict(code, msg string) *Error     { return New(http.StatusConflict, code, msg) }
 func TooMany(code, msg string) *Error      { return New(http.StatusTooManyRequests, code, msg) }
+func BadGateway(code, msg string) *Error   { return New(http.StatusBadGateway, code, msg) }
 func Internal(code, msg string) *Error     { return New(http.StatusInternalServerError, code, msg) }

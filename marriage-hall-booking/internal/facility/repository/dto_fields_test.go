@@ -25,7 +25,7 @@ func TestFacilityJSONHasEveryJavaField(t *testing.T) {
 		"avgRating", "reviewCount", "amenities", "images",
 		"capacityPax", "areaSqft", "basePricePerDay", "seatingCapacity",
 		"floatingCapacity", "minBookingSize",
-		"starRating", "checkInTime", "checkOutTime", "startingPrice",
+		"starRating", "checkInTime", "checkOutTime", "coupleFriendly", "localIdAccepted", "startingPrice",
 	} {
 		if _, ok := got[f]; !ok {
 			t.Errorf("facility body is missing %q, which Java's DTO returns", f)

@@ -37,3 +37,21 @@ func TestChasedRoles(t *testing.T) {
 		}
 	}
 }
+
+func TestChasedNotificationStopsAtMaxAttempts(t *testing.T) {
+	if !shouldFinishAfterSend("CUSTOMER", 0, 10) {
+		t.Fatal("customer notification should finish after first send")
+	}
+	if shouldFinishAfterSend("OWNER", 0, 10) {
+		t.Fatal("owner chase attempt 1/10 should continue retrying")
+	}
+	if shouldFinishAfterSend("ADMIN", 8, 10) {
+		t.Fatal("admin chase attempt 9/10 should continue retrying")
+	}
+	if !shouldFinishAfterSend("OWNER", 9, 10) {
+		t.Fatal("owner chase attempt 10/10 must terminate rather than looping forever")
+	}
+	if !shouldFinishAfterSend("ADMIN", 9, 10) {
+		t.Fatal("admin chase attempt 10/10 must terminate rather than looping forever")
+	}
+}

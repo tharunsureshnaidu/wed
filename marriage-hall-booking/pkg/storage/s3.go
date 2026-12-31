@@ -23,6 +23,7 @@ import (
 type S3 struct {
 	client *s3.Client
 	bucket string
+	region string
 	// cdn is an optional CloudFront domain. Empty means serve straight from the
 	// bucket, which is how this deployment is configured today.
 	cdn string
@@ -46,6 +47,7 @@ func NewS3(ctx context.Context, bucket string) (*S3, error) {
 	return &S3{
 		client: s3.NewFromConfig(cfg),
 		bucket: bucket,
+		region: cfg.Region,
 		cdn:    trimSlash(os.Getenv("AWS_CLOUDFRONT_DOMAIN")),
 	}, nil
 }
@@ -78,11 +80,14 @@ func (s *S3) Put(ctx context.Context, up Upload) (Result, error) {
 	return Result{URL: s.urlFor(key), Key: key, Size: up.Size}, nil
 }
 
-// urlFor matches Java's publicUrl - https://{bucket}.s3.amazonaws.com/{key} -
-// unless a CDN domain is configured, in which case that fronts the bucket.
+// urlFor returns the regional virtual-hosted S3 URL (required by opt-in
+// regions like ap-south-2) unless a CloudFront CDN domain is configured.
 func (s *S3) urlFor(key string) string {
 	if s.cdn != "" {
 		return s.cdn + "/" + key
+	}
+	if s.region != "" && s.region != "us-east-1" {
+		return "https://" + s.bucket + ".s3." + s.region + ".amazonaws.com/" + key
 	}
 	return "https://" + s.bucket + ".s3.amazonaws.com/" + key
 }
@@ -114,9 +119,15 @@ func (s *S3) keyFromURL(url string) string {
 // prefixes are every base this store might have written, so an object still
 // resolves after the bucket gains or loses a CDN domain.
 func (s *S3) prefixes() []string {
+	region := s.region
+	if region == "" {
+		region = os.Getenv("AWS_S3_REGION")
+	}
 	out := []string{
 		"https://" + s.bucket + ".s3.amazonaws.com/",
-		"https://" + s.bucket + ".s3." + os.Getenv("AWS_S3_REGION") + ".amazonaws.com/",
+	}
+	if region != "" {
+		out = append(out, "https://"+s.bucket+".s3."+region+".amazonaws.com/")
 	}
 	if s.cdn != "" {
 		out = append(out, s.cdn+"/")

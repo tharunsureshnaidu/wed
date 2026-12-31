@@ -82,17 +82,33 @@ A full run against a fresh database gives roughly **108/125 requests returning
 
 ## The payment webhook
 
-It is authenticated by signature, not a token, because a gateway calls it. Sign
-the exact raw body with `PAYMENT_WEBHOOK_SECRET` from `.env`:
+It is authenticated by HMAC signature (not a JWT token) because the Cashfree gateway calls it server-to-server.
 
+### 1. In Production & Sandbox (Automated by Cashfree)
+Cashfree automatically attaches `x-webhook-signature` and `x-webhook-timestamp` headers calculated from your `CASHFREE_WEBHOOK_SECRET`. You don't need to manually compute anything when Cashfree calls `https://apnavenues.com/api/v1/payments/webhook`.
+
+### 2. In Postman (Automated via Pre-request Script)
+The Postman request `POST /api/v1/payments/webhook` now has an automated **Pre-request Script** that dynamically generates `{{webhookSignature}}` and `{{webhookTimestamp}}` using CryptoJS right before sending.
+- In mock mode (or with no secret set), it automatically uses the built-in bypass `mock-valid-signature`.
+- If `CASHFREE_WEBHOOK_SECRET` or `PAYMENT_WEBHOOK_SECRET` is set in Postman environment variables, it automatically computes the live `Base64(HMAC-SHA256(timestamp + body, secret))` signature.
+
+### 3. Manual Generation (Terminal / OpenSSL)
+If you want to manually generate the signature:
 ```bash
 BODY='{"eventId":"evt-001","orderId":"<gatewayOrderId>","paymentId":"pay_abc","status":"SUCCESS","amount":150000}'
 SECRET=$(grep '^PAYMENT_WEBHOOK_SECRET=' .env | cut -d= -f2)
-printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $NF}'
-```
 
-Put that in the `webhookSignature` variable, and send the same body verbatim —
-the signature covers the raw bytes, so reformatting the JSON invalidates it.
+# Hex HMAC-SHA256:
+printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -hex | awk '{print $NF}'
+
+# Or Cashfree Base64 HMAC-SHA256 (with timestamp):
+TIMESTAMP=$(date +%s)
+printf '%s' "${TIMESTAMP}${BODY}" | openssl dgst -sha256 -hmac "$SECRET" -binary | base64
+```
+Put that value into the `webhookSignature` variable in Postman.
+
+### 4. Dashboard Test Probe (No Signature Needed)
+When testing URL reachability from the Cashfree Merchant Dashboard, Cashfree sends a test event (`{"type":"TEST_NOTIFICATION"}`). The server automatically detects test probes and responds with `200 OK: Test webhook acknowledged` without requiring any signature.
 
 ## Adding a route
 

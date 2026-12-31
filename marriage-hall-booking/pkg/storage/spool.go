@@ -15,7 +15,9 @@ import (
 // filesystem stores blobs for free. If they are ever split across hosts this
 // becomes a shared volume or a direct-to-S3 staging prefix - the event payload
 // carries a path either way, so only this file changes.
-var SpoolDir = "uploads/spool"
+// Kept strictly outside the public "uploads" directory so spooled staging
+// files can never be fetched via GET /uploads/.
+var SpoolDir = "spool"
 
 // Spool writes r to the spool directory and returns the path to hand the
 // worker. The name is random for the same reason stored object keys are: an
@@ -69,6 +71,25 @@ func InSpool(path string) bool {
 	if path == "" {
 		return false
 	}
-	rel, err := filepath.Rel(SpoolDir, filepath.Clean(path))
-	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !strings.HasPrefix(rel, "../")
+	cleanSpool := filepath.Clean(SpoolDir)
+	cleanTarget := filepath.Clean(path)
+	rel, err := filepath.Rel(cleanSpool, cleanTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || strings.HasPrefix(rel, "../") {
+		return false
+	}
+	// Resolve symlinks on existing spool root / target parent (or target itself)
+	// so a symlink inside spool pointing outside cannot bypass containment.
+	resolvedSpool := cleanSpool
+	if rs, err := filepath.EvalSymlinks(cleanSpool); err == nil {
+		resolvedSpool = rs
+	}
+	if rt, err := filepath.EvalSymlinks(cleanTarget); err == nil {
+		rrel, rerr := filepath.Rel(resolvedSpool, rt)
+		return rerr == nil && rrel != "." && rrel != ".." && !strings.HasPrefix(rrel, ".."+string(filepath.Separator)) && !strings.HasPrefix(rrel, "../")
+	}
+	if rdir, err := filepath.EvalSymlinks(filepath.Dir(cleanTarget)); err == nil {
+		rrel, rerr := filepath.Rel(resolvedSpool, filepath.Join(rdir, filepath.Base(cleanTarget)))
+		return rerr == nil && rrel != "." && rrel != ".." && !strings.HasPrefix(rrel, ".."+string(filepath.Separator)) && !strings.HasPrefix(rrel, "../")
+	}
+	return true
 }
