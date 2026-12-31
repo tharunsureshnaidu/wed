@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"testing"
@@ -147,24 +148,39 @@ func TestService_DynamicThresholdConcurrencyAndRefundWebhookDB(t *testing.T) {
 	pool := openPaymentTestDB(t)
 	ctx := context.Background()
 
+	// Insert isolated user/facility fixtures so parallel test packages deleting
+	// their own temporary rows cannot cause FK violations on bookings_target_id_fkey.
+	email := fmt.Sprintf("payment-policy-%d@test.local", time.Now().UnixNano())
 	var userID int64
-	var facilityID string
-	if err := pool.QueryRow(ctx, `SELECT id FROM users WHERE is_deleted = FALSE LIMIT 1`).Scan(&userID); err != nil {
-		t.Skip("no user in test db")
-	}
-	if err := pool.QueryRow(ctx, `SELECT id FROM facilities WHERE is_deleted = FALSE LIMIT 1`).Scan(&facilityID); err != nil {
-		t.Skip("no facility in test db")
-	}
-
-	var bookingID string
 	if err := pool.QueryRow(ctx,
-		`INSERT INTO bookings (user_id, target_type, target_id, check_in, check_out, slot_type, total_amount, paid_amount, status, guest_name, guest_email, guest_phone)
-		 VALUES ($1, 'HALL', $2, '2026-12-30', '2026-12-31', 'FULL_DAY', 10000.00, 0.00, 'PENDING', 'Policy Tester', 'policy@example.com', '9876543210')
-		 RETURNING id`, userID, facilityID).Scan(&bookingID); err != nil {
+		`INSERT INTO users (full_name, email, password_hash, status)
+		 VALUES ('Policy Tester', $1, 'x', 'ACTIVE') RETURNING id`, email).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, userID)
+	})
+
+	var facilityID string
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO facilities (owner_id, name, type, base_price_per_day, status)
+		 VALUES ($1, 'Policy Test Hall', 'MARRIAGE_HALL', 10000.00, 'APPROVED') RETURNING id`,
+		userID).Scan(&facilityID); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		_, _ = pool.Exec(context.Background(), `DELETE FROM payment_policies WHERE scope = 'VENUE' AND facility_id = $1`, facilityID)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM facilities WHERE id = $1`, facilityID)
+	})
+
+	var bookingID string
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO bookings (user_id, target_type, target_id, check_in, check_out, slot_type, total_amount, paid_amount, status, guest_name, guest_email, guest_phone)
+		 VALUES ($1, 'HALL', $2, '2026-12-30', '2026-12-31', 'FULL_DAY', 10000.00, 0.00, 'PENDING', 'Policy Tester', $3, '9876543210')
+		 RETURNING id`, userID, facilityID, email).Scan(&bookingID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
 		_, _ = pool.Exec(context.Background(), `DELETE FROM refunds WHERE payment_id IN (SELECT id FROM payments WHERE booking_id = $1)`, bookingID)
 		_, _ = pool.Exec(context.Background(), `DELETE FROM payments WHERE booking_id = $1`, bookingID)
 		_, _ = pool.Exec(context.Background(), `DELETE FROM booking_status_history WHERE booking_id = $1`, bookingID)
