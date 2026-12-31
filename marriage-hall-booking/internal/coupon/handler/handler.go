@@ -691,6 +691,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	userID, _ := middleware.UserID(r.Context())
+	code := strings.ToUpper(strings.TrimSpace(req.Code))
 	active := true
 	if req.IsActive != nil {
 		active = *req.IsActive
@@ -702,7 +703,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		    valid_from, valid_until, usage_limit, is_active, created_by, banner_image_url)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
 		RETURNING id::text`,
-		strings.ToUpper(strings.TrimSpace(req.Code)), req.Description, vendorID,
+		code, req.Description, vendorID,
 		nullUUID(req.FacilityID), strings.ToUpper(req.DiscountType), req.DiscountValue,
 		req.MaxDiscount, req.MinBookingAmount, from, until, req.UsageLimit,
 		active, userID, bannerURL).Scan(&id)
@@ -722,12 +723,12 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	// arbitrary venue would be worse than not announcing it.
 	if h.OnCouponCreated != nil && active && req.FacilityID != nil && *req.FacilityID != "" {
 		h.OnCouponCreated(r.Context(), Created{
-			ID: id, Code: strings.ToUpper(strings.TrimSpace(req.Code)), FacilityID: *req.FacilityID,
+			ID: id, Code: code, FacilityID: *req.FacilityID,
 			DiscountType: strings.ToUpper(req.DiscountType), DiscountValue: req.DiscountValue,
 			MaxDiscount: req.MaxDiscount, CreatedBy: userID,
 		})
 	}
-	respData := map[string]any{"id": id, "code": req.Code, "start_date": from, "end_date": until}
+	respData := map[string]any{"id": id, "code": code, "start_date": from, "end_date": until}
 	if bannerURL != nil {
 		respData["bannerImage"] = *bannerURL
 	}
@@ -1125,9 +1126,45 @@ func (h *Handler) save(w http.ResponseWriter, r *http.Request, platform bool) {
 		}
 	}
 
+	// Validate updated facilityId ownership/existence for vendor coupons.
+	var updatedFacilityID *string
+	if !platform && req.FacilityID != nil && strings.TrimSpace(*req.FacilityID) != "" {
+		fid := strings.TrimSpace(*req.FacilityID)
+		if vendorID != nil {
+			var owns bool
+			if err := tx.QueryRow(r.Context(),
+				`SELECT EXISTS(SELECT 1 FROM facilities f JOIN vendors v ON v.id = $2
+				   WHERE f.id = $1 AND f.owner_id = v.user_id AND f.is_deleted = FALSE)`,
+				fid, *vendorID).Scan(&owns); err != nil {
+				httpx.Fail(w, err)
+				return
+			}
+			if !owns {
+				response.Error(w, http.StatusForbidden,
+					"You do not own that facility", "NOT_FACILITY_OWNER")
+				return
+			}
+		} else {
+			var exists bool
+			if err := tx.QueryRow(r.Context(),
+				`SELECT EXISTS(SELECT 1 FROM facilities WHERE id = $1 AND is_deleted = FALSE)`,
+				fid).Scan(&exists); err != nil {
+				httpx.Fail(w, err)
+				return
+			}
+			if !exists {
+				response.Error(w, http.StatusNotFound, "Facility not found", "FACILITY_NOT_FOUND")
+				return
+			}
+		}
+		updatedFacilityID = &fid
+	}
+
 	// Ownership and authorization verified BEFORE touching storage.
 	bannerFacilityID := curFacilityID
-	if bannerFacilityID == nil {
+	if updatedFacilityID != nil {
+		bannerFacilityID = updatedFacilityID
+	} else if bannerFacilityID == nil {
 		bannerFacilityID = req.FacilityID
 	}
 	bannerURL, err := h.processBannerImage(r.Context(), fh, req.bannerValue(), bannerFacilityID, curVendorID)
@@ -1149,13 +1186,14 @@ func (h *Handler) save(w http.ResponseWriter, r *http.Request, platform bool) {
 		    is_active = $11,
 		    banner_image_url = COALESCE($12, banner_image_url),
 		    facility_type = COALESCE($15, facility_type),
+		    facility_id = COALESCE($16::uuid, facility_id),
 		    updated_at = CURRENT_TIMESTAMP
 		 WHERE id = $1 AND is_deleted = FALSE
 		   AND ($13::uuid IS NULL OR vendor_id = $13::uuid)
 		   AND (NOT $14 OR facility_type IS NOT NULL)`,
 		id, strings.ToUpper(strings.TrimSpace(req.Code)), req.Description,
 		strings.ToUpper(req.DiscountType), req.DiscountValue, req.MaxDiscount,
-		req.MinBookingAmount, from, until, req.UsageLimit, active, bannerURL, vendorID, platform, updatedScope)
+		req.MinBookingAmount, from, until, req.UsageLimit, active, bannerURL, vendorID, platform, updatedScope, updatedFacilityID)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {

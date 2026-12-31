@@ -261,11 +261,16 @@ func main() {
 		publisher.Publish(ctx, events.TopicPaymentFailed, bookingID,
 			map[string]any{"bookingId": bookingID, "paymentId": paymentID, "reason": reason})
 	}
-	bookingSvc.OnRefundNeeded = func(ctx context.Context, b *bookingrepo.Booking, reason string) {
+	bookingSvc.OnRefundNeededErr = func(ctx context.Context, b *bookingrepo.Booking, reason string) error {
 		full := b.Status == "REJECTED"
 		if err := paymentSvc.RefundBooking(ctx, b.ID, b.TargetID, b.TotalAmount, b.PaidAmount, b.CheckIn, reason, full); err != nil {
 			logger.Error("booking: refund initiation failed", "bookingId", b.ID, logger.Err(err))
+			return err
 		}
+		return nil
+	}
+	bookingSvc.OnRefundNeeded = func(ctx context.Context, b *bookingrepo.Booking, reason string) {
+		_ = bookingSvc.OnRefundNeededErr(ctx, b, reason)
 	}
 
 	mux := http.NewServeMux()

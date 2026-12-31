@@ -159,8 +159,8 @@ type AuthResult struct {
 	User         UserView `json:"user"`
 }
 
-// PortalAuthResult is returned by POST /api/v1/auth/portal/login for Admin and
-// Vendor accounts with resolved DB permission keys.
+// PortalAuthResult is returned by POST /api/v1/auth/portal/login for Super
+// Admin and Vendor accounts with resolved DB permission keys.
 type PortalAuthResult struct {
 	AccessToken  string                `json:"accessToken"`
 	RefreshToken string                `json:"refreshToken"`
@@ -412,12 +412,13 @@ func (s *AuthService) RecordTermsAcceptance(ctx context.Context, userID int64) {
 	}
 }
 
-// PortalLogin authenticates Admin (ROLE_SUPER_ADMIN, ROLE_ADMIN, ROLE_STAFF)
-// and Vendor (ROLE_HALL_OWNER) users by email and password, detects their role
+// PortalLogin authenticates Super Admin (ROLE_SUPER_ADMIN) and Vendor
+// (ROLE_HALL_OWNER) users by email and password, detects their role
 // internally, and returns JWT tokens alongside resolved permission keys.
+// Any other role is rejected with 401 Unauthorized.
 //
 // Role validation runs strictly AFTER password verification so attackers cannot
-// enumerate which emails belong to admins, vendors, or customers.
+// enumerate which emails belong to super admins, vendors, or other roles.
 func (s *AuthService) PortalLogin(ctx context.Context, email, password, ip, device string) (*PortalAuthResult, error) {
 	if s.portalUsers == nil || s.tokenIssuer == nil || s.rbac == nil {
 		return nil, apperr.Internal("CONFIG_ERROR", "Portal authentication is not configured")
@@ -459,12 +460,12 @@ func (s *AuthService) PortalLogin(ctx context.Context, email, password, ip, devi
 		return nil, err
 	}
 
-	effectiveRoles, isVendor, allowed := domain.ResolvePortalRoles(u.Roles)
+	effectiveRoles, isVendor, allowed := domain.ResolvePortalLoginRoles(u.Roles)
 	if !allowed {
 		if logErr := s.portalUsers.RecordPortalDeniedAttempt(ctx, email, ip, "Role not allowed for portal"); logErr != nil {
 			logger.Error("record portal denied attempt", logger.Err(logErr))
 		}
-		return nil, apperr.Forbidden("ROLE_NOT_ALLOWED", "Only Admin or Vendor accounts can access this portal")
+		return nil, apperr.Unauthorized("ROLE_NOT_ALLOWED", "Only Super Admin or Vendor accounts can access this portal")
 	}
 
 	perms, vendor, err := s.resolvePortalContext(ctx, u.ID, effectiveRoles, isVendor)

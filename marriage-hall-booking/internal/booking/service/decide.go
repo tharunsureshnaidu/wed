@@ -76,8 +76,16 @@ func (s *Service) Decide(ctx context.Context, bookingID string, actorID int64, i
 	}
 	_ = s.repo.EnrichUsers(ctx, []*repository.Booking{b})
 	_ = s.repo.EnrichVendors(ctx, []*repository.Booking{b})
-	if !confirm && prevPaid > 0 && s.OnRefundNeeded != nil {
-		s.OnRefundNeeded(context.WithoutCancel(ctx), b, reason)
+	if !confirm && prevPaid > 0 {
+		switch {
+		case s.OnRefundNeededErr != nil:
+			if rerr := s.OnRefundNeededErr(context.WithoutCancel(ctx), b, reason); rerr != nil {
+				msg := rerr.Error()
+				b.RefundError = &msg
+			}
+		case s.OnRefundNeeded != nil:
+			s.OnRefundNeeded(context.WithoutCancel(ctx), b, reason)
+		}
 	}
 	if s.OnBookingDecided != nil {
 		s.OnBookingDecided(ctx, b, confirm, reason, actorID)

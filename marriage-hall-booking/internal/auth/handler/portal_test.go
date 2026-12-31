@@ -59,6 +59,9 @@ func (m *mockIssuer) Issue(_ context.Context, u *domain.User, _, _ string) (stri
 type mockRBAC struct{}
 
 func (m *mockRBAC) PermissionsForRoles(_ context.Context, roles []string) ([]string, error) {
+	if slices.Contains(roles, domain.RoleSuperAdmin) {
+		return []string{"about_us", "home", "rbac_manage", "settings"}, nil
+	}
 	if slices.Contains(roles, domain.RoleAdmin) {
 		return []string{"about_us", "home", "settings"}, nil
 	}
@@ -100,14 +103,26 @@ func setupPortalUnitMux(t *testing.T) (*http.ServeMux, *jwt.Signer) {
 		PasswordHash: string(hash), Status: domain.StatusActive,
 		Roles: []string{domain.RoleCustomer},
 	}
+	superAdmin := &domain.User{
+		ID: 4, FullName: "Super Admin", Email: str("superadmin@example.com"),
+		PasswordHash: string(hash), Status: domain.StatusActive,
+		Roles: []string{domain.RoleSuperAdmin, domain.RoleCustomer},
+	}
+	staff := &domain.User{
+		ID: 5, FullName: "Staff", Email: str("staff@example.com"),
+		PasswordHash: string(hash), Status: domain.StatusActive,
+		Roles: []string{domain.RoleStaff},
+	}
 
 	users := &mockPortalUsers{
 		users: map[string]*domain.User{
-			"admin@example.com":    admin,
-			"vendor@example.com":   vendor,
-			"customer@example.com": customer,
+			"admin@example.com":      admin,
+			"vendor@example.com":     vendor,
+			"customer@example.com":   customer,
+			"superadmin@example.com": superAdmin,
+			"staff@example.com":      staff,
 		},
-		byID: map[int64]*domain.User{1: admin, 2: vendor, 3: customer},
+		byID: map[int64]*domain.User{1: admin, 2: vendor, 3: customer, 4: superAdmin, 5: staff},
 	}
 	svc := service.NewAuthService(nil, nil, nil, "")
 	svc.SetPortalStores(users, &mockIssuer{signer: signer}, &mockRBAC{})
@@ -130,8 +145,8 @@ func TestPortalLoginEndpointShapeAndBehavior(t *testing.T) {
 		checkAdmin bool
 	}{
 		{
-			name:       "admin login returns 200 with permissions and no forbidden keys",
-			body:       `{"email":"  admin@example.com ","password":"Password@123"}`,
+			name:       "super admin login returns 200 with permissions and no forbidden keys",
+			body:       `{"email":"  superadmin@example.com ","password":"Password@123"}`,
 			wantCode:   http.StatusOK,
 			checkAdmin: true,
 		},
@@ -141,14 +156,26 @@ func TestPortalLoginEndpointShapeAndBehavior(t *testing.T) {
 			wantCode: http.StatusOK,
 		},
 		{
-			name:     "customer rejected with 403",
+			name:     "admin rejected with 401",
+			body:     `{"email":"admin@example.com","password":"Password@123"}`,
+			wantCode: http.StatusUnauthorized,
+			wantErr:  "ROLE_NOT_ALLOWED",
+		},
+		{
+			name:     "staff rejected with 401",
+			body:     `{"email":"staff@example.com","password":"Password@123"}`,
+			wantCode: http.StatusUnauthorized,
+			wantErr:  "ROLE_NOT_ALLOWED",
+		},
+		{
+			name:     "customer rejected with 401",
 			body:     `{"email":"customer@example.com","password":"Password@123"}`,
-			wantCode: http.StatusForbidden,
+			wantCode: http.StatusUnauthorized,
 			wantErr:  "ROLE_NOT_ALLOWED",
 		},
 		{
 			name:     "wrong password rejected with 401",
-			body:     `{"email":"admin@example.com","password":"wrong"}`,
+			body:     `{"email":"superadmin@example.com","password":"wrong"}`,
 			wantCode: http.StatusUnauthorized,
 			wantErr:  "INVALID_CREDENTIALS",
 		},
@@ -254,6 +281,40 @@ func TestMeAccessEndpoint(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("want 403 for customer, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestVerifyEmailRouteRemovedAndVerifyPhoneKept(t *testing.T) {
+	mux, _ := setupPortalUnitMux(t)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/register/verify-email", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("verify-email should be removed, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/register/verify-phone", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("verify-phone should still be registered (want 400 on empty body), got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Email target must be rejected by verify-phone.
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register/verify-phone", strings.NewReader(`{"target":"vendor@example.com","otpCode":"123456"}`))
+	req.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("verify-phone should reject email target with 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Vendor registration must require phoneNumber since verify-email is removed.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/register/vendor", strings.NewReader(`{"fullName":"V","email":"v@example.com","password":"Password@123"}`))
+	req.Header.Set("Content-Type", "application/json")
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("vendor registration without phoneNumber should return 400, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

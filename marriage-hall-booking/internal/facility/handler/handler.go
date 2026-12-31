@@ -510,6 +510,18 @@ func (h *Handler) createWithType(w http.ResponseWriter, r *http.Request, forcedT
 	if len(uploads) == 0 && len(jsonImages) == 0 {
 		e = append(e, "At least one image is required")
 	}
+	// Validate every uploaded file before inserting the facility row so an
+	// invalid/corrupt image returns 400 instead of being silently dropped.
+	for _, fh := range uploads {
+		kind, err := detectMediaKind(fh)
+		if err != nil {
+			e = append(e, err.Error())
+			continue
+		}
+		if kind != storage.Image {
+			e = append(e, fh.Filename+" must be a JPEG, PNG, WebP or GIF image")
+		}
+	}
 
 	if len(e) > 0 {
 		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
@@ -677,14 +689,26 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	req.Type = strings.ToUpper(strings.TrimSpace(req.Type))
 	if req.Type != "" && !venuetype.Valid(req.Type) {
 		e = append(e, "Type must be HOTEL or HALL")
+	} else if req.Type != "" && venuetype.Stored(req.Type) != existing.Type {
+		e = append(e, "Facility type cannot be changed")
 	}
-	// Never trust caller-supplied type during update to bypass hall hourly guard.
+	// Keep existing.Type for downstream hourly booking validation.
 	req.Type = existing.Type
 
 	e = append(e, req.validateCommonFields()...)
 	eventCodes, eventsProvided, eventErrs := req.resolveEvents()
 	e = append(e, eventErrs...)
 	jsonImages := req.validateJSONImages(&e)
+	for _, fh := range uploads {
+		kind, err := detectMediaKind(fh)
+		if err != nil {
+			e = append(e, err.Error())
+			continue
+		}
+		if kind != storage.Image {
+			e = append(e, fh.Filename+" must be a JPEG, PNG, WebP or GIF image")
+		}
+	}
 	if len(e) > 0 {
 		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
 		return

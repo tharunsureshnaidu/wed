@@ -40,18 +40,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 
 	mux.Handle("POST /api/v1/quotes/request", a(h.request))
 	mux.Handle("GET /api/v1/quotes/my-requests", a(h.myRequests))
-	mux.Handle("GET /api/v1/quotes/owner", a(h.ownerQuotes))
-	mux.Handle("GET /api/v1/quotes/owner/stats", a(h.ownerStats))
-	mux.Handle("GET /api/v1/quotes/{id}", a(h.get))
-	mux.Handle("POST /api/v1/quotes/{id}/reply", a(h.reply))
 	mux.Handle("POST /api/v1/quotes/{id}/counter", a(h.counter))
-	mux.Handle("POST /api/v1/quotes/{id}/accept", a(h.accept))
-	mux.Handle("POST /api/v1/quotes/{id}/reject", a(h.reject))
 	mux.Handle("POST /api/v1/quotes/{id}/cancel", a(h.cancel))
-	mux.Handle("POST /api/v1/quotes/{id}/messages", a(h.postMessage))
-	mux.Handle("GET /api/v1/quotes/{id}/messages", a(h.listMessages))
-	mux.Handle("POST /api/v1/quotes/{id}/attachments", a(h.addAttachment))
-	mux.Handle("GET /api/v1/quotes/{id}/attachments", a(h.listAttachments))
 	mux.Handle("POST /api/v1/quotes/{id}/convert-to-booking", a(h.convert))
 }
 
@@ -83,20 +73,6 @@ func expired(validUntil *time.Time, now time.Time) bool {
 		return false
 	}
 	return validUntil.Format("2006-01-02") < now.In(ist).Format("2006-01-02")
-}
-
-// canAccept: the side that did not make the offer on the table accepts it.
-// The owner's REPLIED price is the customer's to take; the customer's COUNTERED
-// price is the owner's. Letting the author accept their own number let a
-// customer counter at 1 rupee, accept it, and convert it into a booking.
-func canAccept(status string, isCustomer, isOwner, isAdmin bool) bool {
-	switch status {
-	case "REPLIED":
-		return isCustomer || isAdmin
-	case "COUNTERED":
-		return isOwner || isAdmin
-	}
-	return false
 }
 
 // load fetches a quote and establishes which side of the negotiation the caller
@@ -303,12 +279,7 @@ type versionReq struct {
 	ValidUntil    *string    `json:"validUntil"`
 }
 
-// reply is the owner quoting a price. counter is the customer proposing a
-// different one; both create a new immutable version.
-func (h *Handler) reply(w http.ResponseWriter, r *http.Request) {
-	h.addVersion(w, r, "OWNER", "REPLIED")
-}
-
+// counter is the customer proposing a different price; creates a new immutable version.
 func (h *Handler) counter(w http.ResponseWriter, r *http.Request) {
 	h.addVersion(w, r, "CUSTOMER", "COUNTERED")
 }
@@ -586,30 +557,6 @@ func (h *Handler) viewOf(ctx context.Context, quoteID string) (*quoteView, error
 	return &out, nil
 }
 
-func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
-	q, ok := h.load(w, r)
-	if !ok {
-		return
-	}
-	out, err := h.viewOf(r.Context(), q.QuoteID)
-	if err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	// "quote"/"versions" kept alongside the flat fields: both shipped already.
-	response.OK(w, "Quote retrieved successfully", map[string]any{
-		"id": out.ID, "facilityId": out.FacilityID, "facilityName": out.FacilityName,
-		"customerId": out.CustomerID, "ownerId": out.OwnerID, "status": out.Status,
-		"eventType": out.EventType, "eventDate": out.EventDate, "slotType": out.SlotType,
-		"guestCount": out.GuestCount, "budgetMin": out.BudgetMin, "budgetMax": out.BudgetMax,
-		"specialRequirements": out.SpecialRequirements, "preferredContact": out.PreferredContact,
-		"validUntil": out.ValidUntil, "quotedAmount": out.QuotedAmount,
-		"bookingId": out.BookingID, "createdAt": out.CreatedAt, "updatedAt": out.UpdatedAt,
-		"versions": out.Versions, "messages": out.Messages, "attachments": out.Attachments,
-		"quote": out,
-	})
-}
-
 type versionView struct {
 	ID            string     `json:"id"`
 	VersionNo     int        `json:"versionNo"`
@@ -650,11 +597,6 @@ func (h *Handler) versionsOf(ctx context.Context, quoteID string) ([]versionView
 func (h *Handler) myRequests(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.UserID(r.Context())
 	h.listQuotes(w, r, `q.customer_id = $1`, userID)
-}
-
-func (h *Handler) ownerQuotes(w http.ResponseWriter, r *http.Request) {
-	userID, _ := middleware.UserID(r.Context())
-	h.listQuotes(w, r, `f.owner_id = $1`, userID)
 }
 
 func (h *Handler) listQuotes(w http.ResponseWriter, r *http.Request, where string, userID int64) {
@@ -714,99 +656,8 @@ func (h *Handler) listQuotes(w http.ResponseWriter, r *http.Request, where strin
 	response.OK(w, "Quotes retrieved successfully", httpx.NewPaged(out, page, size, total))
 }
 
-func (h *Handler) ownerStats(w http.ResponseWriter, r *http.Request) {
-	userID, _ := middleware.UserID(r.Context())
-	// Java's QuoteStatsDTO is totalRequests/pending/accepted/rejected/booked/
-	// conversionRate; pending is anything still awaiting a decision and booked
-	// is a converted quote. The finer per-status counts shipped already.
-	var s struct {
-		TotalRequests  int64   `json:"totalRequests"`
-		Pending        int64   `json:"pending"`
-		Accepted       int64   `json:"accepted"`
-		Rejected       int64   `json:"rejected"`
-		Booked         int64   `json:"booked"`
-		ConversionRate float64 `json:"conversionRate"`
-
-		Total     int64    `json:"total"`
-		Requested int64    `json:"requested"`
-		Replied   int64    `json:"replied"`
-		Countered int64    `json:"countered"`
-		Converted int64    `json:"converted"`
-		AvgQuoted *float64 `json:"avgQuotedAmount"`
-	}
-	err := h.db.QueryRow(r.Context(),
-		`SELECT count(*),
-		        count(*) FILTER (WHERE q.status = 'REQUESTED'),
-		        count(*) FILTER (WHERE q.status = 'REPLIED'),
-		        count(*) FILTER (WHERE q.status = 'COUNTERED'),
-		        count(*) FILTER (WHERE q.status = 'ACCEPTED'),
-		        count(*) FILTER (WHERE q.status = 'REJECTED'),
-		        count(*) FILTER (WHERE q.status = 'CONVERTED'),
-		        avg(q.quoted_amount)
-		 FROM quotes q JOIN facilities f ON f.id = q.facility_id
-		 WHERE f.owner_id = $1`, userID).
-		Scan(&s.Total, &s.Requested, &s.Replied, &s.Countered, &s.Accepted,
-			&s.Rejected, &s.Converted, &s.AvgQuoted)
-	if err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	s.TotalRequests = s.Total
-	s.Pending = s.Requested + s.Replied + s.Countered
-	s.Booked = s.Converted
-	if s.Total > 0 {
-		s.ConversionRate = float64(s.Converted) / float64(s.Total)
-	}
-	response.OK(w, "Quote stats retrieved successfully", s)
-}
-
-func (h *Handler) accept(w http.ResponseWriter, r *http.Request) {
-	q, ok := h.load(w, r)
-	if !ok {
-		return
-	}
-	// Only a quote that actually carries a price.
-	if q.Status != "REPLIED" && q.Status != "COUNTERED" {
-		response.Error(w, http.StatusConflict,
-			"Only a quoted or countered quote can be accepted", "INVALID_STATUS_TRANSITION")
-		return
-	}
-	isAdmin := middleware.HasRole(r.Context(), domain.RoleAdmin) || middleware.HasRole(r.Context(), domain.RoleSuperAdmin)
-	if !canAccept(q.Status, q.IsCustomer, q.IsOwner, isAdmin) {
-		response.Error(w, http.StatusForbidden,
-			"Only the other party can accept this offer", "NOT_YOUR_OFFER_TO_ACCEPT")
-		return
-	}
-	if expired(q.ValidUntil, time.Now()) {
-		response.Error(w, http.StatusConflict, "This offer has expired", "QUOTE_EXPIRED")
-		return
-	}
-	// Conditional on what was read: a counter landing between the read and
-	// this write must not be accepted at a price nobody looked at.
-	tag, err := h.db.Exec(r.Context(),
-		`UPDATE quotes SET status = 'ACCEPTED', updated_at = CURRENT_TIMESTAMP
-		 WHERE id = $1 AND status = $2 AND quoted_amount IS NOT DISTINCT FROM $3`,
-		q.QuoteID, q.Status, q.Quoted)
-	if err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	if tag.RowsAffected() == 0 {
-		response.Error(w, http.StatusConflict,
-			"The quote changed while you were viewing it; reload and try again", "QUOTE_CHANGED")
-		return
-	}
-	response.OK(w, "Quote accepted successfully", map[string]any{
-		"id": q.QuoteID, "status": "ACCEPTED",
-	})
-}
-
 type reasonReq struct {
 	Reason string `json:"reason"`
-}
-
-func (h *Handler) reject(w http.ResponseWriter, r *http.Request) {
-	h.settle(w, r, "REJECTED", "rejected")
 }
 
 func (h *Handler) cancel(w http.ResponseWriter, r *http.Request) {
@@ -853,171 +704,6 @@ func (h *Handler) settle(w http.ResponseWriter, r *http.Request, status, verb st
 	response.OK(w, "Quote "+verb+" successfully", map[string]any{
 		"id": q.QuoteID, "status": status,
 	})
-}
-
-type messageReq struct {
-	MessageType string `json:"messageType"`
-	Content     string `json:"content"`
-	Message     string `json:"message"`
-}
-
-func (h *Handler) postMessage(w http.ResponseWriter, r *http.Request) {
-	q, ok := h.load(w, r)
-	if !ok {
-		return
-	}
-	var req messageReq
-	if !httpx.Decode(w, r, &req) {
-		return
-	}
-	content := req.Content
-	if content == "" {
-		content = req.Message
-	}
-	if content == "" {
-		response.Error(w, http.StatusBadRequest, "content is required", "VALIDATION_ERROR")
-		return
-	}
-	msgType := req.MessageType
-	if msgType == "" {
-		msgType = "TEXT"
-	}
-
-	userID, _ := middleware.UserID(r.Context())
-	var id int64
-	if err := h.db.QueryRow(r.Context(),
-		`INSERT INTO quote_messages (quote_id, sender_id, message, message_type)
-		 VALUES ($1,$2,$3,$4) RETURNING id`,
-		q.QuoteID, userID, content, msgType).Scan(&id); err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	response.OK(w, "Message sent successfully", map[string]any{
-		"id": id, "quoteId": q.QuoteID, "content": content, "messageType": msgType,
-	})
-}
-
-func (h *Handler) listMessages(w http.ResponseWriter, r *http.Request) {
-	q, ok := h.load(w, r)
-	if !ok {
-		return
-	}
-	rows, err := h.db.Query(r.Context(),
-		`SELECT m.id, m.sender_id, u.full_name, m.message,
-		        COALESCE(m.message_type,'TEXT'), m.created_at
-		 FROM quote_messages m JOIN users u ON u.id = m.sender_id
-		 WHERE m.quote_id = $1 ORDER BY m.created_at`, q.QuoteID)
-	if err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	defer rows.Close()
-	type row struct {
-		ID          int64     `json:"id"`
-		SenderID    int64     `json:"senderId"`
-		SenderName  string    `json:"senderName"`
-		Content     string    `json:"content"`
-		MessageType string    `json:"messageType"`
-		CreatedAt   time.Time `json:"createdAt"`
-	}
-	out := []row{}
-	for rows.Next() {
-		var x row
-		if err := rows.Scan(&x.ID, &x.SenderID, &x.SenderName, &x.Content,
-			&x.MessageType, &x.CreatedAt); err != nil {
-			httpx.Fail(w, err)
-			return
-		}
-		out = append(out, x)
-	}
-	if err := rows.Err(); err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	response.OK(w, "Messages retrieved successfully", out)
-}
-
-type attachmentReq struct {
-	FileName    string  `json:"fileName"`
-	FileURL     string  `json:"fileUrl"`
-	ContentType *string `json:"contentType"`
-	SizeBytes   *int64  `json:"sizeBytes"`
-}
-
-// addAttachment records a reference to an already-uploaded file. There is no
-// object store wired up here, so the URL is supplied by the caller rather than
-// produced by an upload.
-func (h *Handler) addAttachment(w http.ResponseWriter, r *http.Request) {
-	q, ok := h.load(w, r)
-	if !ok {
-		return
-	}
-	var req attachmentReq
-	if !httpx.Decode(w, r, &req) {
-		return
-	}
-	var e validate.Errors
-	e.Required("fileName", req.FileName)
-	e.Required("fileUrl", req.FileURL)
-	// Shown to the other party as a link: javascript: or data: would run there.
-	e.URL("fileUrl", &req.FileURL)
-	if len(e) > 0 {
-		response.Error(w, http.StatusBadRequest, e.Message(), "VALIDATION_ERROR")
-		return
-	}
-	userID, _ := middleware.UserID(r.Context())
-	var id string
-	if err := h.db.QueryRow(r.Context(),
-		`INSERT INTO quote_attachments (quote_id, uploaded_by, file_name, file_url,
-		    content_type, size_bytes)
-		 VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
-		q.QuoteID, userID, req.FileName, req.FileURL, req.ContentType, req.SizeBytes).
-		Scan(&id); err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	response.OK(w, "Attachment added successfully", map[string]any{
-		"id": id, "quoteId": q.QuoteID, "fileName": req.FileName, "fileUrl": req.FileURL,
-	})
-}
-
-func (h *Handler) listAttachments(w http.ResponseWriter, r *http.Request) {
-	q, ok := h.load(w, r)
-	if !ok {
-		return
-	}
-	rows, err := h.db.Query(r.Context(),
-		`SELECT id, file_name, file_url, content_type, size_bytes, uploaded_by, created_at
-		 FROM quote_attachments WHERE quote_id = $1 ORDER BY created_at`, q.QuoteID)
-	if err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	defer rows.Close()
-	type row struct {
-		ID          string    `json:"id"`
-		FileName    string    `json:"fileName"`
-		FileURL     string    `json:"fileUrl"`
-		ContentType *string   `json:"contentType"`
-		SizeBytes   *int64    `json:"sizeBytes"`
-		UploadedBy  int64     `json:"uploadedBy"`
-		CreatedAt   time.Time `json:"createdAt"`
-	}
-	out := []row{}
-	for rows.Next() {
-		var x row
-		if err := rows.Scan(&x.ID, &x.FileName, &x.FileURL, &x.ContentType,
-			&x.SizeBytes, &x.UploadedBy, &x.CreatedAt); err != nil {
-			httpx.Fail(w, err)
-			return
-		}
-		out = append(out, x)
-	}
-	if err := rows.Err(); err != nil {
-		httpx.Fail(w, err)
-		return
-	}
-	response.OK(w, "Attachments retrieved successfully", out)
 }
 
 type convertReq struct {

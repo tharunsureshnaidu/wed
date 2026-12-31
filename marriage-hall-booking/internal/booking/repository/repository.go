@@ -97,6 +97,7 @@ type Booking struct {
 	AdminCouponDiscount  float64          `json:"adminCouponDiscount"`
 	VendorCouponID       *string          `json:"vendorCouponId,omitempty"`
 	VendorCouponDiscount float64          `json:"vendorCouponDiscount"`
+	RefundError          *string          `json:"refundError,omitempty"`
 }
 
 type BookingPayment struct {
@@ -936,7 +937,88 @@ func (r *Repo) ListForOwner(ctx context.Context, ownerID int64, status string, p
 		ptrs[i] = &out[i]
 	}
 	_ = r.EnrichUsers(ctx, ptrs)
+	// Pass userID=0 so facility info attaches without matching an owner's own reviews.
+	_ = r.Enrich(ctx, 0, ptrs)
+	for _, b := range ptrs {
+		b.CanReview = false
+	}
+	_ = r.enrichCoupons(ctx, ptrs)
+	_ = r.enrichPayments(ctx, ptrs)
 	return out, total, nil
+}
+
+func (r *Repo) enrichCoupons(ctx context.Context, bookings []*Booking) error {
+	if len(bookings) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(bookings))
+	byID := make(map[string]*Booking, len(bookings))
+	for _, b := range bookings {
+		if b == nil {
+			continue
+		}
+		ids = append(ids, b.ID)
+		byID[b.ID] = b
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT booking_id::text, coupon_id::text, coupon_code, coupon_type, discount_amount
+		  FROM booking_coupons
+		 WHERE booking_id = ANY($1::uuid[])
+		 ORDER BY created_at ASC`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var bookingID string
+		var bc BookingCoupon
+		if err := rows.Scan(&bookingID, &bc.CouponID, &bc.CouponCode, &bc.CouponType, &bc.DiscountAmount); err != nil {
+			return err
+		}
+		if b, ok := byID[bookingID]; ok {
+			b.Coupons = append(b.Coupons, bc)
+		}
+	}
+	return rows.Err()
+}
+
+func (r *Repo) enrichPayments(ctx context.Context, bookings []*Booking) error {
+	if len(bookings) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(bookings))
+	byID := make(map[string]*Booking, len(bookings))
+	for _, b := range bookings {
+		if b == nil {
+			continue
+		}
+		ids = append(ids, b.ID)
+		byID[b.ID] = b
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT booking_id::text, id::text, amount, currency, status, gateway,
+		       gateway_order_id, gateway_payment_id, COALESCE(payment_type, 'ONLINE'), created_at
+		  FROM payments
+		 WHERE booking_id = ANY($1::uuid[])
+		 ORDER BY created_at ASC`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var bookingID string
+		var p BookingPayment
+		if err := rows.Scan(&bookingID, &p.ID, &p.Amount, &p.Currency, &p.Status, &p.Gateway,
+			&p.GatewayOrderID, &p.GatewayPaymentID, &p.PaymentType, &p.CreatedAt); err != nil {
+			return err
+		}
+		if b, ok := byID[bookingID]; ok {
+			b.Payments = append(b.Payments, p)
+		}
+	}
+	return rows.Err()
 }
 
 // ExpireHolds releases bookings whose payment window elapsed. Returns the ids

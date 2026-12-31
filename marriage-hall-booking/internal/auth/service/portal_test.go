@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/auth/domain"
 	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/internal/auth/repository"
+	"github.com/tharunsureshnaidu/wed/marriage-hall-booking/pkg/apperr"
 )
 
 type stubPortalUsers struct {
@@ -149,15 +151,15 @@ func newPortalTestService(users *stubPortalUsers, issuer *stubTokenIssuer, rbac 
 	}
 }
 
-func TestPortalLoginAdminAndVendorSuccess(t *testing.T) {
+func TestPortalLoginSuperAdminAndVendorSuccess(t *testing.T) {
 	hash := mustBcrypt(t, "Secret@123")
-	adminUser := &domain.User{
+	superAdminUser := &domain.User{
 		ID:           1,
-		FullName:     "Admin User",
-		Email:        str("admin@example.com"),
+		FullName:     "Super Admin User",
+		Email:        str("superadmin@example.com"),
 		PasswordHash: hash,
 		Status:       domain.StatusActive,
-		Roles:        []string{domain.RoleAdmin, domain.RoleCustomer},
+		Roles:        []string{domain.RoleSuperAdmin, domain.RoleAdmin, domain.RoleCustomer},
 	}
 	vendorUser := &domain.User{
 		ID:              2,
@@ -168,13 +170,14 @@ func TestPortalLoginAdminAndVendorSuccess(t *testing.T) {
 		Status:          domain.StatusActive,
 		Roles:           []string{domain.RoleHallOwner},
 	}
-	users := newStubPortalUsers(adminUser, vendorUser)
+	users := newStubPortalUsers(superAdminUser, vendorUser)
 	issuer := &stubTokenIssuer{}
 	rbac := &stubRBAC{
 		permsByRole: map[string][]string{
-			domain.RoleAdmin:     {"home", "about_us", "settings", "vendors"},
-			domain.RoleCustomer:  {"should_never_leak"},
-			domain.RoleHallOwner: {"home", "vendor_dashboard", "my_facilities"},
+			domain.RoleSuperAdmin: {"home", "about_us", "rbac_manage", "settings", "vendors"},
+			domain.RoleAdmin:      {"admin_only_should_not_leak"},
+			domain.RoleCustomer:   {"should_never_leak"},
+			domain.RoleHallOwner:  {"home", "vendor_dashboard", "my_facilities"},
 		},
 		vendors: map[int64]*domain.VendorSummary{
 			2: {ID: "v-1", BusinessName: "Grand Palace", Status: "APPROVED", KycStatus: "APPROVED"},
@@ -182,17 +185,17 @@ func TestPortalLoginAdminAndVendorSuccess(t *testing.T) {
 	}
 	svc := newPortalTestService(users, issuer, rbac)
 
-	// Case-insensitive + whitespace-trimmed email for Admin
-	adminRes, err := svc.PortalLogin(context.Background(), " ADMIN@EXAMPLE.COM ", "Secret@123", "127.0.0.1", "test")
+	// Case-insensitive + whitespace-trimmed email for Super Admin
+	adminRes, err := svc.PortalLogin(context.Background(), " SUPERADMIN@EXAMPLE.COM ", "Secret@123", "127.0.0.1", "test")
 	if err != nil {
-		t.Fatalf("admin login failed: %v", err)
+		t.Fatalf("super admin login failed: %v", err)
 	}
 	if adminRes.Vendor != nil {
-		t.Fatalf("expected nil Vendor for admin, got %+v", adminRes.Vendor)
+		t.Fatalf("expected nil Vendor for super admin, got %+v", adminRes.Vendor)
 	}
-	wantAdminPerms := []string{"about_us", "home", "settings", "vendors"}
+	wantAdminPerms := []string{"about_us", "home", "rbac_manage", "settings", "vendors"}
 	if !slices.Equal(adminRes.Permissions, wantAdminPerms) {
-		t.Fatalf("admin permissions = %v, want %v", adminRes.Permissions, wantAdminPerms)
+		t.Fatalf("super admin permissions = %v, want %v", adminRes.Permissions, wantAdminPerms)
 	}
 
 	// Vendor login returns vendor summary and vendor permissions
@@ -212,7 +215,7 @@ func TestPortalLoginAdminAndVendorSuccess(t *testing.T) {
 	}
 }
 
-func TestPortalLoginRejectsCustomerWithoutLockingAccount(t *testing.T) {
+func TestPortalLoginRejectsDisallowedRolesWith401WithoutLockingAccount(t *testing.T) {
 	hash := mustBcrypt(t, "Secret@123")
 	cust := &domain.User{
 		ID:           3,
@@ -222,22 +225,49 @@ func TestPortalLoginRejectsCustomerWithoutLockingAccount(t *testing.T) {
 		Status:       domain.StatusActive,
 		Roles:        []string{domain.RoleCustomer},
 	}
-	users := newStubPortalUsers(cust)
+	admin := &domain.User{
+		ID:           4,
+		FullName:     "Admin",
+		Email:        str("admin@example.com"),
+		PasswordHash: hash,
+		Status:       domain.StatusActive,
+		Roles:        []string{domain.RoleAdmin},
+	}
+	staff := &domain.User{
+		ID:           5,
+		FullName:     "Staff",
+		Email:        str("staff@example.com"),
+		PasswordHash: hash,
+		Status:       domain.StatusActive,
+		Roles:        []string{domain.RoleStaff},
+	}
+	guest := &domain.User{
+		ID:           6,
+		FullName:     "Guest",
+		Email:        str("guest@example.com"),
+		PasswordHash: hash,
+		Status:       domain.StatusActive,
+		Roles:        []string{"ROLE_GUEST"},
+	}
+	users := newStubPortalUsers(cust, admin, staff, guest)
 	issuer := &stubTokenIssuer{}
 	svc := newPortalTestService(users, issuer, &stubRBAC{})
 
-	_, err := svc.PortalLogin(context.Background(), "customer@example.com", "Secret@123", "127.0.0.1", "test")
-	if got := code(t, err); got != "ROLE_NOT_ALLOWED" {
-		t.Fatalf("want ROLE_NOT_ALLOWED, got %q (%v)", got, err)
+	for _, email := range []string{"customer@example.com", "admin@example.com", "staff@example.com", "guest@example.com"} {
+		_, err := svc.PortalLogin(context.Background(), email, "Secret@123", "127.0.0.1", "test")
+		var ae *apperr.Error
+		if !errors.As(err, &ae) || ae.Status != http.StatusUnauthorized || ae.Code != "ROLE_NOT_ALLOWED" {
+			t.Fatalf("%s: want 401 ROLE_NOT_ALLOWED, got %v", email, err)
+		}
 	}
 	if users.failedCalls != 0 {
-		t.Fatalf("customer portal denial must not increment password lockout counter, got %d", users.failedCalls)
+		t.Fatalf("portal role denial must not increment password lockout counter, got %d", users.failedCalls)
 	}
-	if users.deniedCalls != 1 {
-		t.Fatalf("expected RecordPortalDeniedAttempt to be called once, got %d", users.deniedCalls)
+	if users.deniedCalls != 4 {
+		t.Fatalf("expected RecordPortalDeniedAttempt to be called 4 times, got %d", users.deniedCalls)
 	}
 	if issuer.calls != 0 {
-		t.Fatalf("denied customer must never receive tokens")
+		t.Fatalf("denied roles must never receive tokens")
 	}
 }
 
@@ -275,12 +305,12 @@ func TestPortalLoginSecurityAndEdgeCases(t *testing.T) {
 	t.Run("expired lock clears on valid password", func(t *testing.T) {
 		u := &domain.User{
 			ID: 10, Email: str("expired@example.com"), PasswordHash: hash,
-			Status: domain.StatusActive, Roles: []string{domain.RoleStaff},
+			Status: domain.StatusActive, Roles: []string{domain.RoleSuperAdmin},
 			AccountLockedUntil: &past,
 		}
 		users := newStubPortalUsers(u)
 		svc := newPortalTestService(users, &stubTokenIssuer{}, &stubRBAC{
-			permsByRole: map[string][]string{domain.RoleStaff: {"home"}},
+			permsByRole: map[string][]string{domain.RoleSuperAdmin: {"home"}},
 		})
 		if _, err := svc.PortalLogin(context.Background(), "expired@example.com", "Secret@123", "127.0.0.1", "t"); err != nil {
 			t.Fatalf("expected expired lock to succeed, got %v", err)
@@ -308,7 +338,7 @@ func TestPortalLoginSecurityAndEdgeCases(t *testing.T) {
 	})
 
 	t.Run("fails closed if RBAC store errors without issuing tokens", func(t *testing.T) {
-		admin := &domain.User{ID: 14, Email: str("a@example.com"), PasswordHash: hash, Status: domain.StatusActive, Roles: []string{domain.RoleAdmin}}
+		admin := &domain.User{ID: 14, Email: str("a@example.com"), PasswordHash: hash, Status: domain.StatusActive, Roles: []string{domain.RoleSuperAdmin}}
 		issuer := &stubTokenIssuer{}
 		svc := newPortalTestService(newStubPortalUsers(admin), issuer, &stubRBAC{permErr: errors.New("db down")})
 

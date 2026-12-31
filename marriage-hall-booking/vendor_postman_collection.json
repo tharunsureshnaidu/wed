@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "ApnaVenue — Vendor / Owner APIs Collection",
-    "description": "# ApnaVenue / Marriage Hall Booking — Vendor & Hall Owner APIs Collection\n\nPostman collection for all **Vendor / Hall Owner** (`ROLE_HALL_OWNER`) APIs verified against the Go backend.\n\n### 🔐 Authentication & RBAC:\n- All protected endpoints use `{{vendorToken}}` (Bearer JWT).\n- Run **00. Vendor Authentication -> Portal Login (RBAC Permissions & Vendor Summary)** or **Vendor Login** to capture `{{vendorToken}}` and `{{refreshToken}}` automatically.\n\n### 📦 Coverage:\n- **00. Vendor Authentication & Account Recovery** (Register, Verify OTP, Resend OTP, Login, Portal Login, Portal Access, Refresh, Logout, Forgot/Reset Password)\n- **01. Vendor Profile, KYC & Dashboard** (Dashboard, Profile, KYC, Bank Account, Properties)\n- **02. Facilities — Marriage Halls & Hotels** (My Facilities, Create, Detail, Update, Delete, Block)\n- **03. Policies, Cancellation, Events, Amenities & FAQs**\n- **04. Facility Media — Images & Videos** (Multipart Upload, Reorder, Set Cover, Delete)\n- **05. Facility Payment Policy** (Get & Update Venue Payment Policy)\n- **06. Owner Bookings & Refunds** (List, Detail, Unified Status, Acknowledge, Refund, Sync Refund)\n- **07. Owner Quotes & Negotiations** (List, Stats, Detail, Reply, Accept, Reject, Messages, Attachments)\n- **08. Vendor Coupons** (Vendor-scoped Coupon CRUD)\n- **09. Notifications** (List, Unread Count, Mark Read, Mark All Read)",
+    "description": "# ApnaVenue / Marriage Hall Booking — Vendor & Hall Owner APIs Collection\n\nPostman collection for all **Vendor / Hall Owner** (`ROLE_HALL_OWNER`) APIs verified against the Go backend.\n\n### 🔐 Authentication & RBAC:\n- All protected endpoints use `{{vendorToken}}` (Bearer JWT).\n- Run **00. Vendor Authentication -> Portal Login (Super Admin & Vendor RBAC)** to capture `{{vendorToken}}` and `{{refreshToken}}` automatically.\n\n### 📦 Coverage:\n- **00. Vendor Authentication & Account Recovery** (Register, Verify OTP, Resend OTP, Portal Login, Portal Access, Refresh, Logout, Forgot/Reset Password)\n- **01. Vendor Profile, KYC & Dashboard** (Dashboard, Profile, Unified Profile/KYC/Bank Upsert)\n- **02. Facilities — Marriage Halls & Hotels** (My Facilities, Create, Detail, Update, Delete, Block)\n- **03. Policies, Cancellation, Events, Amenities & FAQs**\n- **04. Facility Media — Images & Videos** (Multipart Upload, Reorder, Set Cover, Delete)\n- **05. Facility Payment Policy** (Get & Update Venue Payment Policy)\n- **06. Owner Bookings & Refunds** (List, Detail, Unified Status, Acknowledge, Refund, Sync Refund)\n- **07. Vendor Coupons** (Vendor-scoped Coupon CRUD)\n- **08. Notifications** (List, Unread Count, Mark Read, Mark All Read)",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -84,11 +84,6 @@
       "type": "string"
     },
     {
-      "key": "quoteId",
-      "value": "",
-      "type": "string"
-    },
-    {
       "key": "couponId",
       "value": "",
       "type": "string"
@@ -126,7 +121,7 @@
                 "vendor"
               ]
             },
-            "description": "Registers a new vendor (ROLE_HALL_OWNER), initializes the vendors row, and sends verification OTP.",
+            "description": "Registers a new vendor (ROLE_HALL_OWNER), initializes the vendors row, and sends verification OTP. phoneNumber is required for vendor registration (email is optional).",
             "auth": {
               "type": "noauth"
             },
@@ -147,65 +142,6 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Status code is 2xx\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
-                  "});",
-                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
-                  "    const b = pm.response.json();",
-                  "    pm.test(\"Response has success flag\", function () {",
-                  "        pm.expect(b).to.have.property(\"success\");",
-                  "    });",
-                  "}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Verify Email OTP",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/auth/register/verify-email",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "auth",
-                "register",
-                "verify-email"
-              ]
-            },
-            "description": "Verifies email OTP and stores accessToken + refreshToken.",
-            "auth": {
-              "type": "noauth"
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"target\": \"{{vendorIdentifier}}\",\n  \"otpCode\": \"123456\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "response": [],
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (pm.response.code === 200) {\n    const res = pm.response.json();\n    if (res && res.data && res.data.accessToken) {\n        pm.collectionVariables.set('vendorToken', res.data.accessToken);\n        if (res.data.refreshToken) pm.collectionVariables.set('refreshToken', res.data.refreshToken);\n    }\n}",
                   "pm.test(\"Status code is 2xx\", function () {",
                   "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
                   "});",
@@ -243,7 +179,7 @@
                 "verify-phone"
               ]
             },
-            "description": "Verifies phone OTP and stores accessToken + refreshToken.",
+            "description": "Verifies phone OTP (phone numbers only; email targets return 400 VALIDATION_ERROR) and stores accessToken + refreshToken.",
             "auth": {
               "type": "noauth"
             },
@@ -302,13 +238,13 @@
                 "resend"
               ]
             },
-            "description": "Resends verification OTP (EMAIL_VERIFICATION or PHONE_VERIFICATION).",
+            "description": "Resends verification OTP (PHONE_VERIFICATION or EMAIL_VERIFICATION).",
             "auth": {
               "type": "noauth"
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"target\": \"{{vendorIdentifier}}\",\n  \"otpType\": \"EMAIL_VERIFICATION\"\n}",
+              "raw": "{\n  \"target\": \"+919876543210\",\n  \"otpType\": \"PHONE_VERIFICATION\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -338,65 +274,7 @@
           ]
         },
         {
-          "name": "Vendor Login (Get & Store vendorToken)",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/auth/login",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "auth",
-                "login"
-              ]
-            },
-            "description": "Standard login using email or phone identifier; saves accessToken into `vendorToken`.",
-            "auth": {
-              "type": "noauth"
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"identifier\": \"{{vendorIdentifier}}\",\n  \"password\": \"{{vendorPassword}}\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "response": [],
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (pm.response.code === 200) {\n    const res = pm.response.json();\n    if (res && res.data && res.data.accessToken) {\n        pm.collectionVariables.set('vendorToken', res.data.accessToken);\n        if (res.data.refreshToken) pm.collectionVariables.set('refreshToken', res.data.refreshToken);\n    }\n}",
-                  "pm.test(\"Status code is 2xx\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
-                  "});",
-                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
-                  "    const b = pm.response.json();",
-                  "    pm.test(\"Response has success flag\", function () {",
-                  "        pm.expect(b).to.have.property(\"success\");",
-                  "    });",
-                  "}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Portal Login (RBAC Permissions & Vendor Summary)",
+          "name": "Portal Login (Super Admin & Vendor RBAC)",
           "request": {
             "method": "POST",
             "header": [
@@ -418,7 +296,7 @@
                 "login"
               ]
             },
-            "description": "Unified portal login for Admin and Vendor accounts by email + password. Returns tokens, RBAC `permissions` keys, and `vendor` summary.",
+            "description": "Unified portal login for Super Admin (ROLE_SUPER_ADMIN) and Vendor (ROLE_HALL_OWNER) accounts by email + password. Returns tokens, RBAC `permissions` keys, and `vendor` summary. Any other role is rejected with 401 ROLE_NOT_ALLOWED.",
             "auth": {
               "type": "noauth"
             },
@@ -851,7 +729,7 @@
           ]
         },
         {
-          "name": "Update Vendor Business Profile",
+          "name": "Update Vendor Profile, KYC & Bank Account",
           "request": {
             "method": "PUT",
             "header": [
@@ -872,10 +750,10 @@
                 "me"
               ]
             },
-            "description": "Partial upsert of the vendor's business profile.",
+            "description": "Unified partial upsert of the vendor's business profile, optional KYC submission (`kyc`), and optional payout bank account (`bankAccount`). businessAddress is top-level only (used for both profile and KYC fallback). kyc.gstNumber and kyc.panNumber are auto-trimmed and uppercased before validation; kyc.businessName cannot be blank if sent.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"businessName\": \"Royal Palace Banquets\",\n  \"businessAddress\": \"12 MG Road, Bengaluru\",\n  \"businessDescription\": \"Luxury wedding halls and boutique stays\",\n  \"businessType\": \"MARRIAGE_HALL\",\n  \"businessPhone\": \"+919876543210\",\n  \"businessEmail\": \"contact@royalpalace.in\",\n  \"website\": \"https://royalpalace.in\",\n  \"upiId\": \"royalpalace@okicici\"\n}",
+              "raw": "{\n  \"businessName\": \"Royal Palace Banquets\",\n  \"businessAddress\": \"12 MG Road, Bengaluru\",\n  \"businessDescription\": \"Luxury wedding halls and boutique stays\",\n  \"businessType\": \"MARRIAGE_HALL\",\n  \"businessPhone\": \"+919876543210\",\n  \"businessEmail\": \"contact@royalpalace.in\",\n  \"website\": \"https://royalpalace.in\",\n  \"upiId\": \"royalpalace@okicici\",\n  \"kyc\": {\n    \"documentUrl\": \"https://example.com/kyc-document.pdf\",\n    \"gstNumber\": \"29ABCDE1234F1Z5\",\n    \"panNumber\": \"ABCDE1234F\",\n    \"businessName\": \"Verma Royal Venues Pvt Ltd\"\n  },\n  \"bankAccount\": {\n    \"accountNumber\": \"123456789012\",\n    \"ifsc\": \"ICIC0001234\",\n    \"holderName\": \"Rajesh Verma\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -890,170 +768,6 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"Status code is 2xx\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
-                  "});",
-                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
-                  "    const b = pm.response.json();",
-                  "    pm.test(\"Response has success flag\", function () {",
-                  "        pm.expect(b).to.have.property(\"success\");",
-                  "    });",
-                  "}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Submit / Update Vendor KYC",
-          "request": {
-            "method": "PUT",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/vendors/me/kyc",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "vendors",
-                "me",
-                "kyc"
-              ]
-            },
-            "description": "Submits KYC document URL and tax IDs; sets kycStatus to SUBMITTED.",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"documentUrl\": \"https://example.com/kyc-document.pdf\",\n  \"gstNumber\": \"29ABCDE1234F1Z5\",\n  \"panNumber\": \"ABCDE1234F\",\n  \"businessName\": \"Verma Royal Venues Pvt Ltd\",\n  \"businessAddress\": \"12 MG Road, Bengaluru\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "response": [],
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status code is 2xx\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
-                  "});",
-                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
-                  "    const b = pm.response.json();",
-                  "    pm.test(\"Response has success flag\", function () {",
-                  "        pm.expect(b).to.have.property(\"success\");",
-                  "    });",
-                  "}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Update Vendor Bank Account",
-          "request": {
-            "method": "PUT",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/vendors/me/bank-account",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "vendors",
-                "me",
-                "bank-account"
-              ]
-            },
-            "description": "Saves vendor payout bank account details (masked to last 4 digits).",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"accountNumber\": \"123456789012\",\n  \"ifsc\": \"ICIC0001234\",\n  \"holderName\": \"Rajesh Verma\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "response": [],
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status code is 2xx\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
-                  "});",
-                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
-                  "    const b = pm.response.json();",
-                  "    pm.test(\"Response has success flag\", function () {",
-                  "        pm.expect(b).to.have.property(\"success\");",
-                  "    });",
-                  "}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "List My Properties (Venues)",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/vendors/me/properties?page=0&size=20",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "vendors",
-                "me",
-                "properties"
-              ],
-              "query": [
-                {
-                  "key": "page",
-                  "value": "0",
-                  "description": "0-based page index"
-                },
-                {
-                  "key": "size",
-                  "value": "20",
-                  "description": "Page size (1..100)"
-                }
-              ]
-            },
-            "description": "Lists all halls and hotels owned by the authenticated vendor."
-          },
-          "response": [],
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (pm.response.code === 200) {\n    const res = pm.response.json();\n    const items = res.data && (res.data.content || res.data.items || res.data);\n    if (Array.isArray(items) && items.length > 0 && items[0].id) {\n        pm.collectionVariables.set('facilityId', items[0].id);\n    }\n}",
                   "pm.test(\"Status code is 2xx\", function () {",
                   "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
                   "});",
@@ -1159,7 +873,7 @@
                 "facilities"
               ]
             },
-            "description": "Creates a new HALL or HOTEL listing (supports application/json or multipart/form-data; at least 1 image required).",
+            "description": "Creates a new HALL or HOTEL listing (supports application/json or multipart/form-data; at least 1 image required). Every uploaded image file is validated before DB write (returns 400 on invalid/corrupt files).",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"name\": \"Grand Heritage Lawn\",\n  \"type\": \"HALL\",\n  \"description\": \"Spacious wedding lawn and AC banquet hall\",\n  \"city\": \"Bengaluru\",\n  \"state\": \"Karnataka\",\n  \"fullAddress\": \"45 Residency Road, Bengaluru\",\n  \"zipcode\": \"560025\",\n  \"country\": \"India\",\n  \"lat\": 12.9716,\n  \"lng\": 77.5946,\n  \"capacityPax\": 500,\n  \"seatingCapacity\": 400,\n  \"floatingCapacity\": 650,\n  \"basePricePerDay\": 85000,\n  \"amenityIds\": [\n    \"PARKING\",\n    \"AIR_CONDITIONING\"\n  ],\n  \"events\": [\n    \"WEDDING\",\n    \"RECEPTION\"\n  ],\n  \"images\": [\n    {\n      \"url\": \"https://example.com/hall-front.jpg\",\n      \"isCover\": true\n    }\n  ]\n}",
@@ -1268,7 +982,7 @@
                 }
               ]
             },
-            "description": "Updates an owned facility (alias: PUT /api/v1/halls/:id).",
+            "description": "Updates an owned facility (alias: PUT /api/v1/halls/:id). Changing facility type returns 400 VALIDATION_ERROR; invalid uploaded files return 400.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"name\": \"Grand Heritage Lawn Updated\",\n  \"description\": \"Updated description with bridal suite\",\n  \"basePricePerDay\": 90000\n}",
@@ -2387,7 +2101,7 @@
                 }
               ]
             },
-            "description": "Uploads mixed images and/or videos via multipart/form-data (max 25 files, 250 MB total).",
+            "description": "Uploads mixed images and/or videos via multipart/form-data (max 25 files, 250 MB total). Check per-item status (READY, PENDING, or FAILED on partial async-fallback failure) even on 200 OK.",
             "body": {
               "mode": "formdata",
               "formdata": [
@@ -2629,7 +2343,7 @@
                 }
               ]
             },
-            "description": "Reads payment & cancellation policy override for a facility (or marketplace fallback)."
+            "description": "Reads payment & cancellation policy override for a facility (or marketplace fallback). Returns 404 FACILITY_NOT_FOUND if the facility does not exist."
           },
           "response": [],
           "event": [
@@ -2760,7 +2474,7 @@
                 }
               ]
             },
-            "description": "Lists bookings across all venues owned by the vendor."
+            "description": "Lists bookings across all venues owned by the vendor. Response includes enriched user, facility (canReview: false), coupons, and payments. status filter is also enforced when combined with referenceId."
           },
           "response": [],
           "event": [
@@ -2861,7 +2575,7 @@
                 }
               ]
             },
-            "description": "Confirms or rejects a booking (type: 'confirm' | 'reject'; supports POST, PUT, PATCH).",
+            "description": "Confirms or rejects a booking (type: 'confirm' | 'reject'; supports POST, PUT, PATCH). Rejecting automatically triggers a full refund for paid bookings; if refund initiation fails, refundError is included on the returned booking.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"type\": \"confirm\",\n  \"reason\": \"Confirmed by owner\"\n}",
@@ -3051,551 +2765,7 @@
       ]
     },
     {
-      "name": "07. Owner Quotes & Negotiations",
-      "item": [
-        {
-          "name": "List Owner Quotes",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/quotes/owner?page=0&size=20",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "quotes",
-                "owner"
-              ],
-              "query": [
-                {
-                  "key": "page",
-                  "value": "0",
-                  "description": "0-based page index"
-                },
-                {
-                  "key": "size",
-                  "value": "20",
-                  "description": "Page size (1..100)"
-                },
-                {
-                  "key": "status",
-                  "value": "",
-                  "description": "Optional status filter",
-                  "disabled": true
-                }
-              ]
-            },
-            "description": "Lists custom quote requests received for owned venues."
-          },
-          "response": [],
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (pm.response.code === 200) {\n    const res = pm.response.json();\n    const items = res.data && (res.data.content || res.data.items || res.data);\n    if (Array.isArray(items) && items.length > 0 && items[0].id) {\n        pm.collectionVariables.set('quoteId', items[0].id);\n    }\n}",
-                  "pm.test(\"Status code is 2xx\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
-                  "});",
-                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
-                  "    const b = pm.response.json();",
-                  "    pm.test(\"Response has success flag\", function () {",
-                  "        pm.expect(b).to.have.property(\"success\");",
-                  "    });",
-                  "}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Get Owner Quote Stats",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/quotes/owner/stats",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "quotes",
-                "owner",
-                "stats"
-              ]
-            },
-            "description": "Returns quote summary statistics for the vendor."
-          },
-          "response": [],
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status code is 2xx\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
-                  "});",
-                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
-                  "    const b = pm.response.json();",
-                  "    pm.test(\"Response has success flag\", function () {",
-                  "        pm.expect(b).to.have.property(\"success\");",
-                  "    });",
-                  "}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Get Quote Detail",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/quotes/:id",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "quotes",
-                ":id"
-              ],
-              "variable": [
-                {
-                  "key": "id",
-                  "value": "{{quoteId}}",
-                  "description": "Quote UUID"
-                }
-              ]
-            },
-            "description": "Fetches full quote details including versions, messages, and attachments."
-          },
-          "response": [],
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status code is 2xx\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
-                  "});",
-                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
-                  "    const b = pm.response.json();",
-                  "    pm.test(\"Response has success flag\", function () {",
-                  "        pm.expect(b).to.have.property(\"success\");",
-                  "    });",
-                  "}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Reply to Quote (Owner Offer)",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/quotes/:id/reply",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "quotes",
-                ":id",
-                "reply"
-              ],
-              "variable": [
-                {
-                  "key": "id",
-                  "value": "{{quoteId}}",
-                  "description": "Quote UUID"
-                }
-              ]
-            },
-            "description": "Creates an immutable quote version as the venue owner and sets status to REPLIED.",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"items\": [\n    {\n      \"name\": \"Main Banquet Hall Rental\",\n      \"quantity\": 1,\n      \"unitPrice\": 150000\n    },\n    {\n      \"name\": \"Stage Floral Decoration\",\n      \"quantity\": 1,\n      \"unitPrice\": 25000\n    }\n  ],\n  \"discount\": 10000,\n  \"tax\": 29700,\n  \"serviceCharge\": 5000,\n  \"notes\": \"Includes valet parking and basic lighting.\",\n  \"validUntil\": \"2027-01-15\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "response": [],
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status code is 2xx\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
-                  "});",
-                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
-                  "    const b = pm.response.json();",
-                  "    pm.test(\"Response has success flag\", function () {",
-                  "        pm.expect(b).to.have.property(\"success\");",
-                  "    });",
-                  "}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Accept Customer Counter-Offer",
-          "request": {
-            "method": "POST",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/quotes/:id/accept",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "quotes",
-                ":id",
-                "accept"
-              ],
-              "variable": [
-                {
-                  "key": "id",
-                  "value": "{{quoteId}}",
-                  "description": "Quote UUID"
-                }
-              ]
-            },
-            "description": "Accepts a customer's COUNTERED offer."
-          },
-          "response": [],
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status code is 2xx\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
-                  "});",
-                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
-                  "    const b = pm.response.json();",
-                  "    pm.test(\"Response has success flag\", function () {",
-                  "        pm.expect(b).to.have.property(\"success\");",
-                  "    });",
-                  "}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Reject Quote",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/quotes/:id/reject",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "quotes",
-                ":id",
-                "reject"
-              ],
-              "variable": [
-                {
-                  "key": "id",
-                  "value": "{{quoteId}}",
-                  "description": "Quote UUID"
-                }
-              ]
-            },
-            "description": "Rejects an open quote request.",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"reason\": \"Requested dates no longer available\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "response": [],
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status code is 2xx\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
-                  "});",
-                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
-                  "    const b = pm.response.json();",
-                  "    pm.test(\"Response has success flag\", function () {",
-                  "        pm.expect(b).to.have.property(\"success\");",
-                  "    });",
-                  "}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "List Quote Messages",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/quotes/:id/messages",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "quotes",
-                ":id",
-                "messages"
-              ],
-              "variable": [
-                {
-                  "key": "id",
-                  "value": "{{quoteId}}",
-                  "description": "Quote UUID"
-                }
-              ]
-            },
-            "description": "Lists negotiation chat messages on a quote."
-          },
-          "response": [],
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status code is 2xx\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
-                  "});",
-                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
-                  "    const b = pm.response.json();",
-                  "    pm.test(\"Response has success flag\", function () {",
-                  "        pm.expect(b).to.have.property(\"success\");",
-                  "    });",
-                  "}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Send Quote Message",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/quotes/:id/messages",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "quotes",
-                ":id",
-                "messages"
-              ],
-              "variable": [
-                {
-                  "key": "id",
-                  "value": "{{quoteId}}",
-                  "description": "Quote UUID"
-                }
-              ]
-            },
-            "description": "Posts a message in the quote negotiation thread.",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"content\": \"We can include extra 2 hours for setup.\",\n  \"messageType\": \"TEXT\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "response": [],
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status code is 2xx\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
-                  "});",
-                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
-                  "    const b = pm.response.json();",
-                  "    pm.test(\"Response has success flag\", function () {",
-                  "        pm.expect(b).to.have.property(\"success\");",
-                  "    });",
-                  "}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "List Quote Attachments",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/quotes/:id/attachments",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "quotes",
-                ":id",
-                "attachments"
-              ],
-              "variable": [
-                {
-                  "key": "id",
-                  "value": "{{quoteId}}",
-                  "description": "Quote UUID"
-                }
-              ]
-            },
-            "description": "Lists attachments linked to a quote."
-          },
-          "response": [],
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status code is 2xx\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
-                  "});",
-                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
-                  "    const b = pm.response.json();",
-                  "    pm.test(\"Response has success flag\", function () {",
-                  "        pm.expect(b).to.have.property(\"success\");",
-                  "    });",
-                  "}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Add Quote Attachment",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/api/v1/quotes/:id/attachments",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "quotes",
-                ":id",
-                "attachments"
-              ],
-              "variable": [
-                {
-                  "key": "id",
-                  "value": "{{quoteId}}",
-                  "description": "Quote UUID"
-                }
-              ]
-            },
-            "description": "Links an uploaded attachment URL to a quote.",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"fileName\": \"catering-menu.pdf\",\n  \"fileUrl\": \"https://example.com/catering-menu.pdf\",\n  \"contentType\": \"application/pdf\",\n  \"sizeBytes\": 245760\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "response": [],
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"Status code is 2xx\", function () {",
-                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 204]);",
-                  "});",
-                  "if (pm.response.code !== 204 && pm.response.headers.get(\"Content-Type\") && pm.response.headers.get(\"Content-Type\").includes(\"application/json\")) {",
-                  "    const b = pm.response.json();",
-                  "    pm.test(\"Response has success flag\", function () {",
-                  "        pm.expect(b).to.have.property(\"success\");",
-                  "    });",
-                  "}"
-                ]
-              }
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "name": "08. Vendor Coupons",
+      "name": "07. Vendor Coupons",
       "item": [
         {
           "name": "List My Coupons",
@@ -3658,7 +2828,7 @@
                 "coupons"
               ]
             },
-            "description": "Creates a vendor-owned coupon strictly scoped to an owned facilityId (discountType: PERCENT or FLAT).",
+            "description": "Creates a vendor-owned coupon strictly scoped to an owned facilityId (discountType: PERCENT or FLAT). Returned code is trimmed and uppercased.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"code\": \"ROYAL10\",\n  \"description\": \"10% off up to INR 15,000 on hall bookings\",\n  \"facilityId\": \"{{facilityId}}\",\n  \"discountType\": \"PERCENT\",\n  \"discountValue\": 10,\n  \"maxDiscount\": 15000,\n  \"minBookingAmount\": 50000,\n  \"validFrom\": \"2026-12-20\",\n  \"validUntil\": \"2027-03-31\",\n  \"usageLimit\": 50,\n  \"isActive\": true,\n  \"bannerImage\": \"https://example.com/coupon-banner.png\"\n}",
@@ -3720,7 +2890,7 @@
                 }
               ]
             },
-            "description": "Updates an owned coupon.",
+            "description": "Updates an owned coupon. facilityId may be updated to another facility owned by the vendor; omitted or null optional fields keep their existing values.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"code\": \"ROYAL10\",\n  \"description\": \"Updated 12% off on hall bookings\",\n  \"facilityId\": \"{{facilityId}}\",\n  \"discountType\": \"PERCENT\",\n  \"discountValue\": 12,\n  \"maxDiscount\": 20000,\n  \"minBookingAmount\": 50000,\n  \"validFrom\": \"2026-12-20\",\n  \"validUntil\": \"2027-06-30\",\n  \"usageLimit\": 100,\n  \"isActive\": true\n}",
@@ -3802,7 +2972,7 @@
       ]
     },
     {
-      "name": "09. Notifications",
+      "name": "08. Notifications",
       "item": [
         {
           "name": "List My Notifications",

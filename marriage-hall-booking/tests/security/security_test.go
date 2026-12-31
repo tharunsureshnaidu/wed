@@ -244,10 +244,11 @@ func TestBlockTogglesAndEndsSessions(t *testing.T) {
 
 	// A throwaway account to block.
 	email := fmt.Sprintf("blocktest%d@example.com", time.Now().UnixNano())
+	phone := fmt.Sprintf("+919%09d", time.Now().UnixNano()%1_000_000_000)
 	do(t, "POST", "/api/v1/auth/register", "",
-		map[string]any{"fullName": "Block Test", "email": email, "password": "SecurePass@123"})
-	code, r = do(t, "POST", "/api/v1/auth/register/verify-email", "",
-		map[string]any{"target": email, "otpCode": "000000"})
+		map[string]any{"fullName": "Block Test", "email": email, "phoneNumber": phone, "password": "SecurePass@123"})
+	code, r = do(t, "POST", "/api/v1/auth/register/verify-phone", "",
+		map[string]any{"target": phone, "otpCode": "000000"})
 	if code != 200 {
 		t.Skip("registration needs OTP_FIXED_CODE=000000 to run unattended")
 	}

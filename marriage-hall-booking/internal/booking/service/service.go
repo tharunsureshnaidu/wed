@@ -71,6 +71,9 @@ type Service struct {
 	// OnRefundNeeded fires when a paid booking is cancelled by the customer or
 	// rejected by the venue/admin so the refund workflow can be initiated.
 	OnRefundNeeded func(ctx context.Context, b *repository.Booking, reason string)
+	// OnRefundNeededErr is preferred over OnRefundNeeded when set, allowing
+	// Decide to report refund initiation failures on the returned booking.
+	OnRefundNeededErr func(ctx context.Context, b *repository.Booking, reason string) error
 }
 
 func validateGuestAndKey(guestName, guestEmail, guestPhone *string, idempotentKey string) error {

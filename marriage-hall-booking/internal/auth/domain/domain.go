@@ -162,7 +162,7 @@ func IsVendorRole(role string) bool {
 	return role == RoleHallOwner
 }
 
-// ResolvePortalRoles determines which roles authorize portal login and whether
+// ResolvePortalRoles determines which roles authorize portal access and whether
 // the caller is acting as a vendor. Admin roles take precedence over vendor if
 // both exist, and ROLE_CUSTOMER is never included in effective portal roles.
 func ResolvePortalRoles(roles []string) (effective []string, isVendor bool, allowed bool) {
@@ -178,6 +178,30 @@ func ResolvePortalRoles(roles []string) (effective []string, isVendor bool, allo
 	}
 	if len(adminRoles) > 0 {
 		return adminRoles, false, true
+	}
+	if hasVendor {
+		return []string{RoleHallOwner}, true, true
+	}
+	return nil, false, false
+}
+
+// ResolvePortalLoginRoles restricts portal login exclusively to Super Admin
+// (ROLE_SUPER_ADMIN) and Vendor (ROLE_HALL_OWNER). Super Admin takes precedence
+// if both exist; all other roles (including ROLE_ADMIN, ROLE_STAFF, and
+// ROLE_CUSTOMER) are excluded and denied when neither allowed role is present.
+func ResolvePortalLoginRoles(roles []string) (effective []string, isVendor bool, allowed bool) {
+	hasSuperAdmin := false
+	hasVendor := false
+	for _, r := range roles {
+		switch r {
+		case RoleSuperAdmin:
+			hasSuperAdmin = true
+		case RoleHallOwner:
+			hasVendor = true
+		}
+	}
+	if hasSuperAdmin {
+		return []string{RoleSuperAdmin}, false, true
 	}
 	if hasVendor {
 		return []string{RoleHallOwner}, true, true
